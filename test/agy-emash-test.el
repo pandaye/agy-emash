@@ -1,0 +1,448 @@
+;;; agy-emash-test.el --- Offline ERT unit tests for agy-emash -*- lexical-binding: t; -*-
+
+;;; Commentary:
+;; 100% offline unit tests using mocked ACP connections and real ACP JSON-RPC
+;; message shapes.  Never spawns `agy' or performs network requests.
+
+;;; Code:
+
+(require 'ert)
+(require 'cl-lib)
+(require 'subr-x)
+
+(let ((root (file-name-directory
+             (directory-file-name
+              (file-name-directory (or load-file-name buffer-file-name))))))
+  (add-to-list 'load-path root))
+
+(require 'agy-emash)
+
+(defun agy-emash-test--make-mock-conn (&optional permission-handler)
+  "Create an offline mock `agy-emash-acp-conn' capturing outgoing JSON lines.
+Returns (CONN . SENT-CELL) where (car SENT-CELL) is newest-first sent lines."
+  (let* ((sent (list nil))
+         (conn (agy-emash-acp--make-conn
+                :permission-handler permission-handler
+                :send-fn (lambda (line)
+                           (push (string-trim-right line) (car sent))))))
+    (cons conn sent)))
+
+(defun agy-emash-test--feed (conn json-str)
+  "Feed JSON-STR (as if received from stdout) into CONN."
+  (agy-emash-acp--process-filter conn nil (concat json-str "\n")))
+
+(defun agy-emash-test--json (str)
+  "Parse JSON STR into a hash-table."
+  (json-parse-string str :object-type 'hash-table))
+
+(ert-deftest agy-emash-test-acp-handshake-and-chunked-framing ()
+  "Verify `initialize' coalescing and partial chunk reassembly."
+  (pcase-let* ((`(,conn . ,sent) (agy-emash-test--make-mock-conn))
+               (waiter1 nil)
+               (waiter2 nil))
+    (agy-emash-acp-initialize conn (lambda (ok _c) (setq waiter1 ok)))
+    (agy-emash-acp-initialize conn (lambda (ok _c) (setq waiter2 ok)))
+    ;; Only one initialize request sent despite two concurrent callers
+    (should (= (length (car sent)) 1))
+    ;; Feed response split across two chunks
+    (let ((resp "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"Antigravity ACP Server\",\"version\":\"1.5.22\"},\"agentCapabilities\":{\"loadSession\":true}}}"))
+      (agy-emash-acp--process-filter conn nil (substring resp 0 25))
+      (should-not waiter1)
+      (agy-emash-acp--process-filter conn nil (concat (substring resp 25) "\n")))
+    (should (eq waiter1 t))
+    (should (eq waiter2 t))
+    (should (agy-emash-acp-conn-initialized conn))
+    (should (equal (gethash "name" (agy-emash-acp-conn-agent-info conn))
+                   "Antigravity ACP Server"))))
+
+(ert-deftest agy-emash-test-acp-permission-roundtrip ()
+  "Verify server-initiated `session/request_permission' preserves string ID."
+  (pcase-let* ((`(,conn . ,sent)
+                (agy-emash-test--make-mock-conn #'agy-emash-input-handle-permission))
+               (agy-emash-input-permission-reader
+                (lambda (_prompt choices)
+                  (should (equal choices '("Allow" "Deny")))
+                  "Allow")))
+    (agy-emash-test--feed
+     conn
+     "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s1\",\"toolCall\":{\"toolCallId\":\"c1\",\"name\":\"run_command\",\"title\":\"echo acp-ok\",\"kind\":\"execute\",\"status\":\"pending\"},\"options\":[{\"optionId\":\"allow\",\"name\":\"Allow\",\"kind\":\"allow_once\"},{\"optionId\":\"deny\",\"name\":\"Deny\",\"kind\":\"reject_once\"}]}}")
+    (should (= (length (car sent)) 1))
+    (let* ((reply (agy-emash-test--json (caar sent)))
+           (res (gethash "result" reply))
+           (outcome (gethash "outcome" res)))
+      (should (equal (gethash "id" reply) "1"))
+      (should (equal (gethash "outcome" outcome) "selected"))
+      (should (equal (gethash "optionId" outcome) "allow")))))
+
+(ert-deftest agy-emash-test-render-live-turn-tools-and-modeline ()
+  "Verify live turn streaming, tool card updates, folding, and mode-line."
+  (with-temp-buffer
+    (agy-emash-mode)
+    (setq agy-emash-render--busy t)
+    ;; Config + usage + commands
+    (agy-emash-render-handle-update
+     (agy-emash-test--json
+      "{\"sessionUpdate\":\"config_option_update\",\"configOptions\":[{\"id\":\"model\",\"currentValue\":\"gemini-4-neon\",\"options\":[{\"value\":\"gemini-4-neon\",\"name\":\"Gemini 4 Neon\"}]},{\"id\":\"thought_level\",\"currentValue\":\"low\",\"options\":[]},{\"id\":\"mode\",\"currentValue\":\"default\",\"options\":[]}]}"))
+    (agy-emash-render-handle-update
+     (agy-emash-test--json
+      "{\"sessionUpdate\":\"usage_update\",\"used\":24372,\"size\":1048576}"))
+    (should (string-prefix-p "<" (agy-emash-render-mode-line)))
+    (should (string-suffix-p ">" (agy-emash-render-mode-line)))
+    (should (string-match-p "Gemini 4 Neon" (agy-emash-render-mode-line)))
+    (should (string-match-p "low" (agy-emash-render-mode-line)))
+    (should (string-match-p "2%%" (agy-emash-render-mode-line)))
+    (should (member '(:eval (agy-emash-render-mode-line)) mode-line-misc-info))
+    (should-not (string-match-p "agy:" (agy-emash--buffer-name "s1" "Demo")))
+
+    ;; Thinking chunk
+    (agy-emash-render-handle-update
+     (agy-emash-test--json
+      "{\"sessionUpdate\":\"agent_thought_chunk\",\"content\":{\"type\":\"text\",\"text\":\"Checking package file\"}}"))
+    (should (string-match-p "✶ Think" (buffer-string)))
+
+    ;; Tool call in_progress -> pending -> completed
+    (agy-emash-render-handle-update
+     (agy-emash-test--json
+      "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"c1\",\"name\":\"run_command\",\"kind\":\"execute\",\"title\":\"echo acp-ok\",\"status\":\"in_progress\",\"rawInput\":{\"CommandLine\":\"echo acp-ok\"}}"))
+    ;; User manually unfolds tool card before it finishes
+    (let ((bounds (agy-emash-ui-find-fragment "tool-c1")))
+      (should bounds)
+      (goto-char (car bounds))
+      (agy-emash-ui-toggle-fold-at-point))
+    ;; Subsequent update must preserve unfolded state and show output
+    (agy-emash-render-handle-update
+     (agy-emash-test--json
+      "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"c1\",\"name\":\"run_command\",\"kind\":\"execute\",\"title\":\"echo acp-ok\",\"status\":\"completed\",\"rawInput\":{\"CommandLine\":\"echo acp-ok\"},\"rawOutput\":{\"output\":\"acp-ok\\n\",\"exit_code\":0},\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"acp-ok\"}}]}"))
+    (should (string-match-p "\\$ echo acp-ok" (buffer-string)))
+    (should (string-match-p "acp-ok" (buffer-string)))
+
+    ;; Assistant chunks + turn completion
+    (agy-emash-render-handle-update
+     (agy-emash-test--json
+      "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"Done with **bold** and `code`.\"}}"))
+    (agy-emash-render-finish-turn
+     (agy-emash-test--json "{\"totalTokens\":1200,\"outputTokens\":42}")
+     "end_turn")
+    (should-not agy-emash-render--busy)
+    ;; Process cards carry the faint `┆ ' left rail
+    (let ((tb (agy-emash-ui-find-fragment "tool-c1")))
+      (should tb)
+      (should (equal (substring-no-properties
+                      (get-text-property (car tb) 'line-prefix))
+                     "┆ ")))
+    ;; Blank line separates process output from final assistant prose
+    (should (string-match-p "\n\nDone with bold and code\\." (buffer-string)))
+    (should (string-match-p "1200 tok (42 out)" (buffer-string)))
+    (should (string-match-p "Copy" (buffer-string)))))
+
+(ert-deftest agy-emash-test-markdown-rendering ()
+  "Verify org-level headings (no underline), fenced code blocks, and links."
+  (with-temp-buffer
+    (insert "# Title\n## Sub\n\nSee [pkg](file:///tmp/demo.el) and `foo`.\n\n```elisp\n(message \"hi\")\n```\n")
+    (agy-emash-markdown-render-region (point-min) (point-max))
+    (let ((txt (buffer-string)))
+      (should (string-match-p "Title" txt))
+      (should-not (string-match-p "^# " txt))
+      (should (string-match-p "─── elisp ───" txt))
+      (should (string-match-p "pkg" txt))
+      ;; Level 1 & 2 headings inherit org-level-1 / org-level-2 with no underline
+      (goto-char (point-min))
+      (search-forward "Title")
+      (let ((f1 (get-text-property (1- (point)) 'face)))
+        (should (or (eq f1 'agy-emash-markdown-heading-1-face)
+                    (memq 'agy-emash-markdown-heading-1-face f1))))
+      (should (eq (face-attribute 'agy-emash-markdown-heading-1-face :inherit)
+                  'org-level-1))
+      (should-not (eq (face-attribute 'agy-emash-markdown-heading-1-face :underline) t))
+      (search-forward "Sub")
+      (let ((f2 (get-text-property (1- (point)) 'face)))
+        (should (or (eq f2 'agy-emash-markdown-heading-2-face)
+                    (memq 'agy-emash-markdown-heading-2-face f2))))
+      (should (eq (face-attribute 'agy-emash-markdown-heading-2-face :inherit)
+                  'org-level-2))
+      ;; User message face carries background and full-line extend
+      (should (equal (face-attribute 'agy-emash-user-body-face :background)
+                     "#3c3836"))
+      (should (eq (face-attribute 'agy-emash-user-body-face :extend) t))
+      ;; `font-lock-face' mirrors `face' on headings
+      (goto-char (point-min))
+      (search-forward "Title")
+      (should (get-text-property (1- (point)) 'font-lock-face))
+      ;; Clickable file link
+      (search-forward "pkg")
+      (should (equal (get-text-property (1- (point)) 'help-echo)
+                     "file:///tmp/demo.el")))))
+
+(defun agy-emash-test--visual-width (str)
+  "Return terminal visual width of STR treating box-drawing glyphs as 1 column."
+  (let ((w 0))
+    (dotimes (i (length str))
+      (let ((ch (aref str i)))
+        (setq w (+ w (if (memq ch '(?│ ?├ ?─ ?┼ ?┤))
+                         1
+                       (char-width ch))))))
+    w))
+
+(ert-deftest agy-emash-test-markdown-table-cjk-align-and-inline ()
+  "Verify GFM tables render with Unicode borders, CJK alignment, inline markup, and `<br>'."
+  (with-temp-buffer
+    (insert (concat "| 模块 | 状态 | 数量 |\n"
+                    "| :--- | :---: | ---: |\n"
+                    "| `acp` | **完成** | 12 |\n"
+                    "| [链接](file:///tmp/a.el) | 行一<br>行二 | 3\\|4 |\n"))
+    (agy-emash-markdown-render-region (point-min) (point-max))
+    (let* ((txt (string-trim-right (buffer-string) "\n"))
+           (lines (split-string txt "\n"))
+           (widths (mapcar #'agy-emash-test--visual-width lines)))
+      ;; Header + separator + row1 + 2 physical lines for row2 = 5 lines
+      (should (= (length lines) 5))
+      ;; Every physical row must share the exact same terminal display width
+      (should (cl-every (lambda (w) (= w (car widths))) widths))
+      ;; Unicode box-drawing borders
+      (should (string-prefix-p "│" (nth 0 lines)))
+      (should (string-prefix-p "├" (nth 1 lines)))
+      (should (string-match-p "┼" (nth 1 lines)))
+      (should (string-suffix-p "┤" (nth 1 lines)))
+      ;; Escaped pipe and inline formatting preserved, <br> split cleanly
+      (should (string-match-p "3|4" txt))
+      (should-not (string-match-p "<br>" txt))
+      (should (string-match-p "行一" (nth 3 lines)))
+      (should (string-match-p "行二" (nth 4 lines)))
+      ;; Right alignment: 1 left margin space + 2 alignment spaces before `12`
+      (should (string-match-p "│   12 │" (nth 2 lines)))
+      ;; Clickable link survives inside table cell
+      (goto-char (point-min))
+      (search-forward "链接")
+      (should (equal (get-text-property (1- (point)) 'help-echo)
+                     "file:///tmp/a.el")))))
+
+(ert-deftest agy-emash-test-markdown-table-wrapping-and-code-fence-guard ()
+  "Verify narrow-width column wrapping keeps alignment and code blocks stay untouched."
+  (cl-letf (((symbol-function 'agy-emash-markdown--table-target-width)
+             (lambda (&optional _w) 40)))
+    (with-temp-buffer
+      (insert (concat "| ColA | Description |\n"
+                      "| --- | --- |\n"
+                      "| ok | This is a very long description containing [file](file:///tmp/x.el) and more words |\n\n"
+                      "```markdown\n"
+                      "| raw | table |\n"
+                      "| --- | --- |\n"
+                      "```\n"))
+      (agy-emash-markdown-render-region (point-min) (point-max))
+      (let* ((txt (buffer-string))
+             (table-lines
+              (cl-remove-if-not
+               (lambda (l) (or (string-prefix-p "│" l) (string-prefix-p "├" l)))
+               (split-string txt "\n"))))
+        ;; Long row must wrap into multiple physical lines
+        (should (> (length table-lines) 3))
+        ;; Every physical table line fits target width 40 and aligns evenly
+        (let ((w0 (agy-emash-test--visual-width (car table-lines))))
+          (should (<= w0 40))
+          (should (cl-every (lambda (l) (= (agy-emash-test--visual-width l) w0))
+                            table-lines)))
+        ;; Link inside wrapped cell still clickable
+        (goto-char (point-min))
+        (search-forward "file")
+        (should (equal (get-text-property (1- (point)) 'help-echo)
+                       "file:///tmp/x.el"))
+        ;; Table inside fenced code block was NOT converted to Unicode borders
+        (should (string-match-p "| raw | table |" txt))))))
+
+(ert-deftest agy-emash-test-input-history-and-slash-capf ()
+  "Verify composer input history and `/` command CAPF."
+  (with-temp-buffer
+    (agy-emash-mode)
+    (agy-emash-render-handle-update
+     (agy-emash-test--json
+      "{\"sessionUpdate\":\"available_commands_update\",\"availableCommands\":[{\"name\":\"compact\",\"description\":\"Compact conversation\"},{\"name\":\"goal\",\"description\":\"Run goal\"}]}"))
+    ;; History recall preserves unsent draft
+    (agy-emash-input-record-history "first question")
+    (agy-emash-input-record-history "second question")
+    (agy-emash-input-replace "unsent draft")
+    (agy-emash-input-history-prev)
+    (should (equal (agy-emash-input-text) "second question"))
+    (agy-emash-input-history-prev)
+    (should (equal (agy-emash-input-text) "first question"))
+    (agy-emash-input-history-next)
+    (should (equal (agy-emash-input-text) "second question"))
+    (agy-emash-input-history-next)
+    (should (equal (agy-emash-input-text) "unsent draft"))
+
+    ;; Slash CAPF
+    (agy-emash-input-replace "/com")
+    (goto-char (point-max))
+    (let ((capf (agy-emash-input-capf)))
+      (should capf)
+      (should (member "/compact" (nth 2 capf)))
+      (should (member "/goal" (nth 2 capf))))))
+
+(ert-deftest agy-emash-test-session-list-and-load-replay ()
+  "Verify session list grouping and `session/load' history replay."
+  (with-temp-buffer
+    (agy-emash-session-list-mode)
+    (agy-emash-session-render
+     (vector
+      (agy-emash-test--json
+       "{\"sessionId\":\"s-1\",\"cwd\":\"/tmp/proj-a\",\"title\":\"Alpha\",\"updatedAt\":\"2026-12-03T03:32:21Z\"}")
+      (agy-emash-test--json
+       "{\"sessionId\":\"s-2\",\"cwd\":\"/tmp/proj-b\",\"title\":\"Beta\",\"updatedAt\":\"2026-12-02T01:10:00Z\"}")))
+    (let ((txt (buffer-string)))
+      (should (string-match-p "Recents" txt))
+      (should (string-match-p "Alpha" txt))
+      (should (string-match-p "/tmp/proj-a" txt))
+      (should (string-match-p "Beta" txt))))
+
+  ;; Replay via `session/load' buffered updates
+  (with-temp-buffer
+    (agy-emash-mode)
+    (agy-emash-render-begin-replay)
+    (agy-emash-render-handle-update
+     (agy-emash-test--json
+      "{\"sessionUpdate\":\"user_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"Hello\"}}"))
+    (agy-emash-render-handle-update
+     (agy-emash-test--json
+      "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"r1\",\"name\":\"read_file\",\"kind\":\"read\",\"title\":\"File a.el\",\"status\":\"completed\",\"locations\":[{\"path\":\"/tmp/a.el\"}],\"rawOutput\":\"line 1\"}"))
+    (agy-emash-render-handle-update
+     (agy-emash-test--json
+      "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"Replayed reply.\"}}"))
+    (agy-emash-render-finish-replay)
+    (let ((txt (buffer-string)))
+      (should (string-match-p "Hello" txt))
+      (should (string-match-p "File a\\.el" txt))
+      (should (string-match-p "Replayed reply\\." txt)))))
+
+(ert-deftest agy-emash-test-long-session-scalability-guards ()
+  "Verify O(1) fragment cache, tool output truncation, and replay turn trimming."
+  ;; 1. O(1) fragment index tracks updates and survives fold toggles
+  (with-temp-buffer
+    (agy-emash-mode)
+    (agy-emash-ui-upsert-fragment "k1" :header "Card 1" :body "body1" :folded t)
+    (agy-emash-ui-upsert-fragment "k2" :header "Card 2" :body "body2" :folded t)
+    (should (markerp (gethash "k1" agy-emash-ui--fragment-index)))
+    (should (markerp (gethash "k2" agy-emash-ui--fragment-index)))
+    (let ((b1 (agy-emash-ui-find-fragment "k1")))
+      (should b1)
+      (goto-char (car b1))
+      (agy-emash-ui-toggle-fold-at-point))
+    ;; Expanding k1 shifts k2 downward; cached marker for k2 must auto-shift
+    (let ((b2 (agy-emash-ui-find-fragment "k2")))
+      (should b2)
+      (should (equal (get-text-property (car b2) 'agy-emash-block-id) "k2"))))
+
+  ;; 2. Oversized tool output truncates preserving head and tail
+  (let ((agy-emash-max-tool-output-chars 400))
+    (let* ((big (concat "HEAD-MARKER-" (make-string 1000 ?x) "-TAIL-MARKER"))
+           (out (agy-emash-render--truncate-output big)))
+      (should (string-match-p "HEAD-MARKER-" out))
+      (should (string-match-p "-TAIL-MARKER" out))
+      (should (string-match-p "truncated" out))
+      (should (< (length out) (length big)))))
+
+  ;; 3. Replay trims to latest N turns and shows notice; load-all keeps all
+  (let ((agy-emash-max-replay-turns 2))
+    (with-temp-buffer
+      (agy-emash-mode)
+      (agy-emash-render-begin-replay)
+      (dolist (n '(1 2 3 4))
+        (agy-emash-render-handle-update
+         (agy-emash-test--json
+          (format "{\"sessionUpdate\":\"user_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"Turn %d\"}}" n)))
+        (agy-emash-render-handle-update
+         (agy-emash-test--json
+          (format "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"Reply %d\"}}" n))))
+      (agy-emash-render-finish-replay)
+      (let ((txt (buffer-string)))
+        (should (string-match-p "2 earlier turns hidden" txt))
+        (should-not (string-match-p "Turn 1" txt))
+        (should-not (string-match-p "Turn 2" txt))
+        (should (string-match-p "Turn 3" txt))
+        (should (string-match-p "Reply 4" txt))))))
+
+(ert-deftest agy-emash-test-usage-render ()
+  "Verify `agy usage --json' account quota formatting."
+  (with-temp-buffer
+    (agy-emash-usage-mode)
+    (agy-emash--render-usage-json
+     "{\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"description\":\"Models: Gemini 4 Neon\",\"buckets\":[{\"name\":\"Weekly Limit Remaining\",\"remaining_fraction\":0.79,\"description\":\"Refreshes in 4 days.\"},{\"name\":\"Five Hour Limit Remaining\",\"remaining_fraction\":0.15,\"reset_time\":\"2026-12-03T08:00:00Z\"}]}]}}}")
+    (let ((txt (buffer-string)))
+      (should (string-match-p "Gemini Models" txt))
+      (should (string-match-p "Weekly Limit Remaining" txt))
+      (should (string-match-p "79%" txt))
+      (should (string-match-p "15%" txt))
+      (should (string-match-p "Refreshes in 4 days\\." txt))
+      (should (string-match-p "Resets: 2026-12-03T08:00:00Z" txt)))))
+
+(ert-deftest agy-emash-test-auto-approve-rules-and-denylist ()
+  "Verify client auto-approval policies, chaining-bypass defense, and denylist."
+  (let ((safe-cmd (agy-emash-test--json
+                   "{\"toolCall\":{\"name\":\"run_command\",\"kind\":\"execute\",\"args\":{\"CommandLine\":\"git status\"}}}"))
+        (chained-cmd (agy-emash-test--json
+                      "{\"toolCall\":{\"name\":\"run_command\",\"kind\":\"execute\",\"args\":{\"CommandLine\":\"git status && rm -rf /tmp/x\"}}}"))
+        (danger-cmd (agy-emash-test--json
+                     "{\"toolCall\":{\"name\":\"run_command\",\"kind\":\"execute\",\"args\":{\"CommandLine\":\"git push --force origin main\"}}}"))
+        (normal-cmd (agy-emash-test--json
+                     "{\"toolCall\":{\"name\":\"run_command\",\"kind\":\"execute\",\"args\":{\"CommandLine\":\"echo hi\"}}}"))
+        (edit-tool (agy-emash-test--json
+                    "{\"toolCall\":{\"name\":\"edit_file\",\"kind\":\"edit\",\"args\":{}}}")))
+    ;; nil policy never auto-approves
+    (should-not (agy-emash-input--should-auto-approve-p safe-cmd nil))
+    ;; `rules' allows safe prefix & safe kind, blocks chained/unknown/dangerous
+    (should (agy-emash-input--should-auto-approve-p safe-cmd 'rules))
+    (should (agy-emash-input--should-auto-approve-p edit-tool 'rules))
+    (should-not (agy-emash-input--should-auto-approve-p normal-cmd 'rules))
+    (should-not (agy-emash-input--should-auto-approve-p chained-cmd 'rules))
+    (should-not (agy-emash-input--should-auto-approve-p danger-cmd 'rules))
+    ;; `all-safe' allows normal command, still blocks dangerous commands
+    (should (agy-emash-input--should-auto-approve-p normal-cmd 'all-safe))
+    (should-not (agy-emash-input--should-auto-approve-p danger-cmd 'all-safe))
+    (should-not (agy-emash-input--should-auto-approve-p chained-cmd 'all-safe))
+    ;; `all' approves everything
+    (should (agy-emash-input--should-auto-approve-p danger-cmd 'all))))
+
+(ert-deftest agy-emash-test-non-intrusive-permission-queue ()
+  "Verify permission requests never steal focus from another buffer."
+  (let ((agy-emash-input--pending-permissions nil)
+        (agy-emash-permission-prompt-policy 'active-chat-only)
+        (agy-emash-auto-approve-policy nil)
+        (prompted nil))
+    (pcase-let* ((`(,conn . ,sent)
+                  (agy-emash-test--make-mock-conn #'agy-emash-input-handle-permission))
+                 (agy-emash-input-permission-reader
+                  (lambda (_prompt _choices)
+                    (setq prompted t)
+                    "Allow")))
+      (let ((chat-buf (generate-new-buffer " *test-chat*"))
+            (other-buf (generate-new-buffer " *test-other*")))
+        (unwind-protect
+            (let ((agy-emash-input-session-buffer-fn
+                   (lambda (sid) (when (equal sid "s-bg") chat-buf))))
+              (with-current-buffer chat-buf
+                (agy-emash-mode))
+              ;; User is working in OTHER-BUF when permission arrives
+              (with-current-buffer other-buf
+                (agy-emash-test--feed
+                 conn
+                 "{\"jsonrpc\":\"2.0\",\"id\":\"7\",\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s-bg\",\"toolCall\":{\"toolCallId\":\"c7\",\"name\":\"run_command\",\"title\":\"echo hi\",\"kind\":\"execute\",\"status\":\"pending\",\"args\":{\"CommandLine\":\"echo hi\"}},\"options\":[{\"optionId\":\"allow\",\"name\":\"Allow\",\"kind\":\"allow_once\"},{\"optionId\":\"deny\",\"name\":\"Deny\",\"kind\":\"reject_once\"}]}}"))
+              ;; Must NOT have popped up or sent a reply yet
+              (should-not prompted)
+              (should (= (length (car sent)) 0))
+              (should (= (agy-emash-input-pending-count chat-buf) 1))
+              (with-current-buffer chat-buf
+                (should (string-match-p "APPROVAL(1)" (agy-emash-render-mode-line))))
+              ;; User explicitly answers when ready (C-c C-a)
+              (with-current-buffer chat-buf
+                (agy-emash-answer-permission))
+              (should prompted)
+              (should (= (agy-emash-input-pending-count chat-buf) 0))
+              (should (= (length (car sent)) 1))
+              (let ((reply (agy-emash-test--json (caar sent))))
+                (should (equal (gethash "id" reply) "7"))
+                (should (equal (gethash "optionId"
+                                        (gethash "outcome" (gethash "result" reply)))
+                               "allow"))))
+          (kill-buffer chat-buf)
+          (kill-buffer other-buf))))))
+
+(provide 'agy-emash-test)
+;;; agy-emash-test.el ends here
