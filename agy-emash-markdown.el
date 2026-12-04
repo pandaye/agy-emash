@@ -84,6 +84,51 @@
   "Face for Markdown blockquotes."
   :group 'agy-emash)
 
+(defface agy-emash-markdown-list-1-face
+  '((t :inherit org-level-1 :weight bold))
+  "Face for level-1 Markdown list markers."
+  :group 'agy-emash)
+
+(defface agy-emash-markdown-list-2-face
+  '((t :inherit org-level-2 :weight bold))
+  "Face for level-2 Markdown list markers."
+  :group 'agy-emash)
+
+(defface agy-emash-markdown-list-3-face
+  '((t :inherit org-level-3 :weight bold))
+  "Face for level-3 Markdown list markers."
+  :group 'agy-emash)
+
+(defface agy-emash-markdown-list-4-face
+  '((t :inherit org-level-4 :weight bold))
+  "Face for level-4+ Markdown list markers."
+  :group 'agy-emash)
+
+(defun agy-emash-markdown--list-face (level)
+  "Return the marker face for 0-based list nesting LEVEL."
+  (pcase (mod level 4)
+    (0 'agy-emash-markdown-list-1-face)
+    (1 'agy-emash-markdown-list-2-face)
+    (2 'agy-emash-markdown-list-3-face)
+    (_ 'agy-emash-markdown-list-4-face)))
+
+(defun agy-emash-markdown--list-bullet (level)
+  "Return the visual bullet glyph for 0-based list nesting LEVEL."
+  (pcase level
+    (0 "•")
+    (1 "◦")
+    (2 "▪")
+    (_ "▫")))
+
+(defun agy-emash-markdown--list-level (indent stack)
+  "Compute (LEVEL . NEW-STACK) for leading INDENT width given indent STACK."
+  (let ((s stack))
+    (while (and s (> (car s) indent))
+      (setq s (cdr s)))
+    (when (or (null s) (< (car s) indent))
+      (push indent s))
+    (cons (1- (length s)) s)))
+
 (defface agy-emash-markdown-table-header-face
   '((t :inherit bold))
   "Face for Markdown table header row content."
@@ -443,62 +488,99 @@ Runs with `buffer-undo-list' bound to t."
     (unwind-protect
         (save-excursion
           (goto-char start)
-          (let ((in-code nil))
-            (while (< (point) end-marker)
-              (let ((bol (line-beginning-position))
-                    (eol (line-end-position)))
-                (cond
-                 ;; Fenced code block delimiter
-                 ((looking-at "^[ \t]*```\\([^ \t\n]*\\)[ \t]*$")
-                  (let ((lang (match-string 1)))
-                    (if (not in-code)
-                        (progn
-                          (setq in-code t)
-                          (delete-region bol eol)
-                          (insert (propertize
-                                   (if (string-empty-p lang)
-                                       "─── code ───"
-                                     (format "─── %s ───" lang))
-                                   'face 'agy-emash-markdown-code-lang-face)))
-                      (setq in-code nil)
+      (let ((in-code nil)
+            (list-stack nil))
+        (while (< (point) end-marker)
+          (let ((bol (line-beginning-position))
+                (eol (line-end-position)))
+            (cond
+             ;; Fenced code block delimiter
+             ((looking-at "^[ \t]*```\\([^ \t\n]*\\)[ \t]*$")
+              (setq list-stack nil)
+              (let ((lang (match-string 1)))
+                (if (not in-code)
+                    (progn
+                      (setq in-code t)
                       (delete-region bol eol)
-                      (insert (propertize "────────────"
-                                          'face 'agy-emash-divider-face)))))
-                 ;; Inside code block: style as code, do not run table/inline passes
-                 (in-code
-                  (add-face-text-property bol eol 'agy-emash-markdown-code-face))
-                 ;; GFM Table
-                 ((when-let* ((tbl (agy-emash-markdown--collect-table-at-point
-                                    end-marker)))
-                    (let ((rendered (agy-emash-markdown--render-table-rows
-                                     (cdr tbl) window)))
-                      (delete-region bol (car tbl))
-                      (insert rendered)
-                      t)))
-                 ;; Heading (level 1..6 using org-level-1..6 faces, no underline)
-                 ((looking-at "^\\(#\\{1,6\\}\\)[ \t]+\\(.*\\)$")
-                  (let* ((level (length (match-string 1)))
-                         (text (match-string 2))
-                         (hface (agy-emash-markdown--heading-face level)))
-                    (delete-region bol eol)
-                    (insert text)
-                    (agy-emash-markdown--fontify-inline bol (line-end-position))
-                    (add-face-text-property bol (line-end-position) hface t)))
-                 ;; Horizontal rule
-                 ((looking-at "^[ \t]*\\(?:---+\\|\\*\\*\\*+\\)[ \t]*$")
+                      (insert (propertize
+                               (if (string-empty-p lang)
+                                   "─── code ───"
+                                 (format "─── %s ───" lang))
+                               'face 'agy-emash-markdown-code-lang-face)))
+                  (setq in-code nil)
                   (delete-region bol eol)
-                  (insert (propertize "────────────────────────────"
-                                      'face 'agy-emash-divider-face)))
-                 ;; Blockquote
-                 ((looking-at "^>[ \t]?\\(.*\\)$")
-                  (let ((text (match-string 1)))
-                    (delete-region bol eol)
-                    (insert (propertize (concat "│ " text)
-                                        'face 'agy-emash-markdown-quote-face))))
-                 ;; Regular line
-                 (t
-                  (agy-emash-markdown--fontify-inline bol eol))))
-              (forward-line 1)))
+                  (insert (propertize "────────────"
+                                      'face 'agy-emash-divider-face)))))
+             ;; Inside code block: style as code, do not run table/inline passes
+             (in-code
+              (add-face-text-property bol eol 'agy-emash-markdown-code-face))
+             ;; GFM Table
+             ((when-let* ((tbl (agy-emash-markdown--collect-table-at-point
+                                end-marker)))
+                (setq list-stack nil)
+                (let ((rendered (agy-emash-markdown--render-table-rows
+                                 (cdr tbl) window)))
+                  (delete-region bol (car tbl))
+                  (insert rendered)
+                  t)))
+             ;; Heading (level 1..6 using org-level-1..6 faces, no underline)
+             ((looking-at "^\\(#\\{1,6\\}\\)[ \t]+\\(.*\\)$")
+              (setq list-stack nil)
+              (let* ((level (length (match-string 1)))
+                     (text (match-string 2))
+                     (hface (agy-emash-markdown--heading-face level)))
+                (delete-region bol eol)
+                (insert text)
+                (agy-emash-markdown--fontify-inline bol (line-end-position))
+                (add-face-text-property bol (line-end-position) hface t)))
+             ;; Horizontal rule
+             ((looking-at "^[ \t]*\\(?:---+\\|\\*\\*\\*+\\)[ \t]*$")
+              (setq list-stack nil)
+              (delete-region bol eol)
+              (insert (propertize "────────────────────────────"
+                                  'face 'agy-emash-divider-face)))
+             ;; Blockquote
+             ((looking-at "^>[ \t]?\\(.*\\)$")
+              (setq list-stack nil)
+              (let ((text (match-string 1)))
+                (delete-region bol eol)
+                (insert "│ " text)
+                (agy-emash-markdown--fontify-inline (+ bol 2) (line-end-position))
+                (add-face-text-property bol (line-end-position)
+                                        'agy-emash-markdown-quote-face t)))
+             ;; Ordered or unordered list item (level-colored marker + hanging wrap)
+             ((looking-at "^\\([ \t]*\\)\\([0-9]+[.)]\\|[-*+]\\)\\([ \t]+\\)\\(.*\\)$")
+              (let* ((raw-indent (match-string 1))
+                     (marker (match-string 2))
+                     (gap (match-string 3))
+                     (indent-w (string-width raw-indent))
+                     (lvl-pair (agy-emash-markdown--list-level
+                                indent-w list-stack))
+                     (level (car lvl-pair))
+                     (_ (setq list-stack (cdr lvl-pair)))
+                     (mface (agy-emash-markdown--list-face level))
+                     (unordered-p (string-match-p "\\`[-*+]\\'" marker))
+                     (m-beg (+ bol (length raw-indent)))
+                     (m-end (+ m-beg (length marker)))
+                     (content-beg (+ m-end (length gap)))
+                     (wrap-w (+ indent-w
+                                (if unordered-p 1 (string-width marker))
+                                (string-width gap))))
+                (put-text-property m-beg m-end 'face mface)
+                (when unordered-p
+                  (put-text-property m-beg m-end 'display
+                                     (agy-emash-markdown--list-bullet level)))
+                (agy-emash-markdown--fontify-inline content-beg (line-end-position))
+                (put-text-property bol (line-end-position)
+                                   'wrap-prefix (make-string wrap-w ?\s))))
+             ;; Blank line: preserve list-stack for loose lists
+             ((looking-at "^[ \t]*$")
+              nil)
+             ;; Regular line
+             (t
+              (setq list-stack nil)
+              (agy-emash-markdown--fontify-inline bol eol))))
+          (forward-line 1)))
           ;; Mirror `face' onto `font-lock-face' so `font-lock-mode' never
           ;; strips rendered Markdown faces.
           (let ((pos start))
@@ -512,7 +594,8 @@ Runs with `buffer-undo-list' bound to t."
           (add-text-properties start end-marker
                                '(read-only t front-sticky (read-only)
                                  rear-nonsticky (read-only agy-emash-link-url
-                                                 keymap mouse-face))))
+                                                 keymap mouse-face wrap-prefix
+                                                 display))))
       (set-marker end-marker nil))))
 
 (provide 'agy-emash-markdown)

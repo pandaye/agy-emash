@@ -173,6 +173,46 @@ Returns (CONN . SENT-CELL) where (car SENT-CELL) is newest-first sent lines."
       (should (equal (get-text-property (1- (point)) 'help-echo)
                      "file:///tmp/demo.el")))))
 
+(ert-deftest agy-emash-test-markdown-multilevel-lists ()
+  "Verify multi-level ordered/unordered lists get level faces, glyphs, and wrap-prefix."
+  (with-temp-buffer
+    (insert (concat "1. First **bold**\n"
+                    "   - Sub unordered `code`\n"
+                    "     1. Third level ordered\n"
+                    "       * Fourth level bullet\n"
+                    "> Quote with **bold**\n"))
+    (agy-emash-markdown-render-region (point-min) (point-max))
+    (goto-char (point-min))
+    ;; Level 0 ordered marker `1.'
+    (should (eq (get-text-property (point) 'face)
+                'agy-emash-markdown-list-1-face))
+    (should (equal (get-text-property (point) 'wrap-prefix) "   "))
+    ;; Level 1 unordered marker `-` -> `◦` with list-2 face
+    (forward-line 1)
+    (search-forward "-")
+    (let ((pos (match-beginning 0)))
+      (should (eq (get-text-property pos 'face) 'agy-emash-markdown-list-2-face))
+      (should (equal (get-text-property pos 'display) "◦"))
+      (should (equal (get-text-property pos 'wrap-prefix) "     ")))
+    ;; Level 2 ordered marker `1.' -> list-3 face
+    (forward-line 1)
+    (search-forward "1.")
+    (let ((pos (match-beginning 0)))
+      (should (eq (get-text-property pos 'face) 'agy-emash-markdown-list-3-face))
+      (should (equal (get-text-property pos 'wrap-prefix) "        ")))
+    ;; Level 3 unordered marker `*` -> `▫` with list-4 face
+    (forward-line 1)
+    (search-forward "*")
+    (let ((pos (match-beginning 0)))
+      (should (eq (get-text-property pos 'face) 'agy-emash-markdown-list-4-face))
+      (should (equal (get-text-property pos 'display) "▫")))
+    ;; Blockquote renders inline bold
+    (forward-line 1)
+    (search-forward "bold")
+    (let ((f (get-text-property (match-beginning 0) 'face)))
+      (should (memq 'bold f))
+      (should (memq 'agy-emash-markdown-quote-face f)))))
+
 (defun agy-emash-test--visual-width (str)
   "Return terminal visual width of STR treating box-drawing glyphs as 1 column."
   (let ((w 0))
