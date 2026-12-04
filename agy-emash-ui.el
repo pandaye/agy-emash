@@ -104,6 +104,28 @@
   "Face for subtle text buttons (e.g. Copy)."
   :group 'agy-emash)
 
+(defface agy-emash-diff-path-face
+  '((t :weight bold))
+  "Face for file path headers inside diff tool cards."
+  :group 'agy-emash)
+
+(defface agy-emash-diff-add-face
+  '((((background light)) :foreground "#15803d")
+    (t                    :foreground "#b8bb26"))
+  "Face for added (`+ ') lines inside diff tool cards."
+  :group 'agy-emash)
+
+(defface agy-emash-diff-del-face
+  '((((background light)) :foreground "#b91c1c")
+    (t                    :foreground "#fb4934"))
+  "Face for removed (`- ') lines inside diff tool cards."
+  :group 'agy-emash)
+
+(defface agy-emash-diff-context-face
+  '((t :inherit shadow))
+  "Face for unchanged context lines inside diff tool cards."
+  :group 'agy-emash)
+
 ;;; Buffer-local transcript boundary
 
 (defvar-local agy-emash-ui--composer-start nil

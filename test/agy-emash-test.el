@@ -135,6 +135,55 @@ Returns (CONN . SENT-CELL) where (car SENT-CELL) is newest-first sent lines."
     (should (string-match-p "1200 tok (42 out)" (buffer-string)))
     (should (string-match-p "Copy" (buffer-string)))))
 
+(ert-deftest agy-emash-test-edit-diff-card-rendering ()
+  "Verify `edit_file' and `write_file' tool cards render aligned +/- diff bodies."
+  (with-temp-buffer
+    (agy-emash-mode)
+    ;; 1. In-progress `edit_file' previews rawInput Target/Replacement
+    (agy-emash-render-handle-update
+     (agy-emash-test--json
+      "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"ed1\",\"name\":\"edit_file\",\"kind\":\"edit\",\"title\":\"File demo.txt\",\"status\":\"in_progress\",\"locations\":[{\"path\":\"/tmp/demo.txt\"}],\"rawInput\":{\"Path\":\"/tmp/demo.txt\",\"Target\":\"hello\",\"Replacement\":\"world\"}}"))
+    ;; Unfold card
+    (let ((tb (agy-emash-ui-find-fragment "tool-ed1")))
+      (should tb)
+      (goto-char (car tb))
+      (agy-emash-ui-toggle-fold-at-point))
+    (should (string-match-p "- hello" (buffer-string)))
+    (should (string-match-p "\\+ world" (buffer-string)))
+
+    ;; 2. Settled `edit_file' with `{type: "diff", oldText, newText}' replaces preview
+    (agy-emash-render-handle-update
+     (agy-emash-test--json
+      "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"ed1\",\"name\":\"edit_file\",\"kind\":\"edit\",\"title\":\"File demo.txt\",\"status\":\"completed\",\"locations\":[{\"path\":\"/tmp/demo.txt\"}],\"rawInput\":{\"Path\":\"/tmp/demo.txt\",\"Target\":\"hello\",\"Replacement\":\"world\"},\"rawOutput\":{},\"content\":[{\"type\":\"diff\",\"path\":\"/tmp/demo.txt\",\"oldText\":\"line 1\\nhello\\nline 3\\n\",\"newText\":\"line 1\\nworld\\nline 3\\n\"}]}"))
+    (let ((txt (buffer-string)))
+      (should (string-match-p "/tmp/demo.txt" txt))
+      (should (string-match-p "line 1" txt))
+      (should (string-match-p "- hello" txt))
+      (should (string-match-p "\\+ world" txt))
+      (should (string-match-p "line 3" txt))
+      (should (string-match-p "└ \\+1 -1" txt))
+      (should-not (string-match-p "{}" txt)))
+    (goto-char (point-min))
+    (search-forward "- hello")
+    (should (eq (get-text-property (match-beginning 0) 'face)
+                'agy-emash-diff-del-face))
+    (search-forward "+ world")
+    (should (eq (get-text-property (match-beginning 0) 'face)
+                'agy-emash-diff-add-face))
+
+    ;; 3. Settled `write_file' (newText only, no oldText)
+    (agy-emash-render-handle-update
+     (agy-emash-test--json
+      "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"wr1\",\"name\":\"write_file\",\"kind\":\"edit\",\"title\":\"File new.txt\",\"status\":\"completed\",\"locations\":[{\"path\":\"/tmp/new.txt\"}],\"content\":[{\"type\":\"diff\",\"path\":\"/tmp/new.txt\",\"newText\":\"alpha\\nbeta\"}]}"))
+    (let ((tb (agy-emash-ui-find-fragment "tool-wr1")))
+      (should tb)
+      (goto-char (car tb))
+      (agy-emash-ui-toggle-fold-at-point))
+    (let ((txt (buffer-string)))
+      (should (string-match-p "\\+ alpha" txt))
+      (should (string-match-p "\\+ beta" txt))
+      (should (string-match-p "└ \\+2 -0" txt)))))
+
 (ert-deftest agy-emash-test-markdown-rendering ()
   "Verify org-level headings (no underline), fenced code blocks, and links."
   (with-temp-buffer
