@@ -131,12 +131,12 @@ and `:title'.")
                            'face 'agy-emash-divider-face
                            'read-only t
                            'front-sticky '(read-only)
-                           'rear-nonsticky '(read-only)))
+                           'rear-nonsticky '(read-only face font-lock-face)))
           (prompt (propertize "❯ "
                               'face 'agy-emash-prompt-face
                               'read-only t
                               'front-sticky '(read-only)
-                              'rear-nonsticky '(read-only))))
+                              'rear-nonsticky '(read-only face font-lock-face))))
       (insert sep prompt)
       (setq agy-emash-ui--composer-start (copy-marker sep-start t)
             agy-emash-input--start (copy-marker (point) nil))))

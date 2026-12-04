@@ -386,6 +386,13 @@ Returns (CONN . SENT-CELL) where (car SENT-CELL) is newest-first sent lines."
       (funcall exit "/compact" 'finished)
       (should (equal (agy-emash-input-text) "/compact ")))
 
+    ;; Typed characters after `❯ ' must NOT inherit `agy-emash-prompt-face'
+    (agy-emash-input-replace "")
+    (goto-char (point-max))
+    (self-insert-command 1 ?a)
+    (should (equal (agy-emash-input-text) "a"))
+    (should-not (get-text-property (agy-emash-input-start-pos) 'face))
+
     ;; Combined CAPF stays nil on plain prose
     (agy-emash-input-replace "hello world")
     (goto-char (point-max))
