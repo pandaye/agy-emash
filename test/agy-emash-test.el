@@ -463,6 +463,70 @@ Returns (CONN . SENT-CELL) where (car SENT-CELL) is newest-first sent lines."
         (when (buffer-live-p buf)
           (kill-buffer buf))))))
 
+(ert-deftest agy-emash-test-hyperbole-target-resolution ()
+  "Verify Hyperbole target extraction in thinking, tool cards, and prose."
+  (let* ((tmp-dir (make-temp-file "agy-hb-" t))
+         (sub-dir (expand-file-name "sub" tmp-dir))
+         (f1 (expand-file-name "foo.el" tmp-dir))
+         (f2 (expand-file-name "bar.el" sub-dir)))
+    (unwind-protect
+        (progn
+          (make-directory sub-dir t)
+          (with-temp-file f1 (insert "line1\nline2\n"))
+          (with-temp-file f2 (insert "line1\nline2\nline3\n"))
+          (with-temp-buffer
+            (setq default-directory (file-name-as-directory tmp-dir))
+            (agy-emash-mode)
+            ;; Thinking block with CJK-adjacent filename and sub/bar.el:3
+            (agy-emash-render-thought-chunk "先看下foo.el，还有sub/bar.el:3。")
+            ;; Tool card header with :location
+            (agy-emash-render-handle-update
+             (agy-emash-test--json
+              (format "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"tc1\",\"name\":\"read_file\",\"kind\":\"read\",\"title\":\"File bar.el\",\"status\":\"completed\",\"locations\":[{\"path\":%S}],\"rawOutput\":\"ok\"}"
+                      f2)))
+            ;; Assistant Markdown link with custom label and trailing period path
+            (agy-emash-render-assistant-chunk
+             (format "Open [custom label](file://%s#L2) and foo.el.\n" f1))
+            (agy-emash-render-finish-turn nil "end_turn")
+            ;; Expand thinking card so its body is visible
+            (goto-char (car (agy-emash-ui-find-fragment "thought-1")))
+            (agy-emash-ui-toggle-fold-at-point)
+
+            ;; 1. CJK-adjacent file in thinking body
+            (goto-char (point-min))
+            (search-forward "先看下foo")
+            (let ((t1 (agy-emash-ui--hyperbole-at-point)))
+              (should (eq (plist-get t1 :kind) 'file))
+              (should (equal (plist-get t1 :path) f1)))
+
+            ;; 2. sub/bar.el:3 with trailing Chinese period
+            (search-forward "sub/bar.el")
+            (let ((t2 (agy-emash-ui--hyperbole-at-point)))
+              (should (eq (plist-get t2 :kind) 'file))
+              (should (equal (plist-get t2 :path) f2))
+              (should (equal (plist-get t2 :line) 3)))
+
+            ;; 3. Tool card header `:location' when cursor sits on `File'
+            (let ((tb (agy-emash-ui-find-fragment "tool-tc1")))
+              (goto-char (car tb))
+              (search-forward "File" (cdr tb))
+              (let ((t3 (agy-emash-ui--hyperbole-at-point)))
+                (should (eq (plist-get t3 :kind) 'file))
+                (should (equal (plist-get t3 :path) f2))))
+
+            ;; 4. Rendered Markdown link (`custom label')
+            (search-forward "custom")
+            (let ((t4 (agy-emash-ui--hyperbole-at-point)))
+              (should (eq (plist-get t4 :kind) 'link))
+              (should (equal (plist-get t4 :url) (format "file://%s#L2" f1))))
+
+            ;; 5. Trailing period after filename in prose
+            (search-forward "and foo")
+            (let ((t5 (agy-emash-ui--hyperbole-at-point)))
+              (should (eq (plist-get t5 :kind) 'file))
+              (should (equal (plist-get t5 :path) f1)))))
+      (delete-directory tmp-dir t))))
+
 (ert-deftest agy-emash-test-non-intrusive-permission-queue ()
   "Verify permission requests never steal focus from another buffer."
   (let ((agy-emash-input--pending-permissions nil)

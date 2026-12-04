@@ -101,15 +101,7 @@
 
 (defun agy-emash-markdown--open-link (url)
   "Open URL: `file://' URLs open in Emacs with `M-,' return; others browse."
-  (cond
-   ((string-prefix-p "file://" url)
-    (let* ((raw (substring url (length "file://")))
-           (parts (split-string raw "#L"))
-           (path (url-unhex-string (car parts)))
-           (line (and (cadr parts) (string-to-number (cadr parts)))))
-      (agy-emash-ui-open-file path (and line (> line 0) line))))
-   (t
-    (browse-url url))))
+  (agy-emash-ui-open-link url))
 
 (defun agy-emash-markdown--make-link-map (url)
   "Return a keymap opening URL on RET or mouse-1."
@@ -133,6 +125,7 @@
                                     'face 'agy-emash-link-face
                                     'mouse-face 'highlight
                                     'help-echo url
+                                    'agy-emash-link-url url
                                     'keymap (agy-emash-markdown--make-link-map url))))
               (replace-match rep t t)))
           ;; Inline code: `code`
@@ -518,7 +511,8 @@ Runs with `buffer-undo-list' bound to t."
                 (setq pos next))))
           (add-text-properties start end-marker
                                '(read-only t front-sticky (read-only)
-                                 rear-nonsticky (read-only))))
+                                 rear-nonsticky (read-only agy-emash-link-url
+                                                 keymap mouse-face))))
       (set-marker end-marker nil))))
 
 (provide 'agy-emash-markdown)

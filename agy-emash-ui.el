@@ -13,6 +13,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'project)
 (require 'subr-x)
 (require 'xref)
 
@@ -174,17 +175,120 @@ the chat buffer unmodified."
 
 ;;; Xref navigation (`M-,' returns to transcript)
 
-(defun agy-emash-ui-open-file (path &optional line)
-  "Open PATH (optionally jumping to LINE) and push return marker for `M-,'."
+(defun agy-emash-ui-open-file (path &optional line other-window)
+  "Open PATH (optionally jumping to LINE) and push return marker for `M-,'.
+When OTHER-WINDOW is non-nil, open in another window."
   (when (and (stringp path) (not (string-empty-p path)))
     (let ((expanded (expand-file-name path)))
       (if (not (file-exists-p expanded))
           (message "File not found: %s" expanded)
         (xref-push-marker-stack (point-marker))
-        (find-file expanded)
+        (if other-window
+            (find-file-other-window expanded)
+          (find-file expanded))
         (when (and (integerp line) (> line 0))
           (goto-char (point-min))
           (forward-line (1- line)))))))
+
+(defun agy-emash-ui-open-link (url &optional other-window)
+  "Open URL: `file://' opens in Emacs with `M-,' return; others browse."
+  (cond
+   ((string-prefix-p "file://" url)
+    (let* ((raw (substring url (length "file://")))
+           (parts (split-string raw "#L"))
+           (path (url-unhex-string (car parts)))
+           (line (and (cadr parts) (string-to-number (cadr parts)))))
+      (agy-emash-ui-open-file path (and line (> line 0) line) other-window)))
+   (t
+    (browse-url url))))
+
+;;; Optional Hyperbole integration (zero hard dependency)
+
+(defun agy-emash-ui--resolve-existing-file (raw)
+  "Resolve RAW path string to an existing file or directory, or nil."
+  (when (and (stringp raw) (not (string-empty-p raw)))
+    (let ((direct (expand-file-name raw default-directory)))
+      (cond
+       ((file-exists-p direct) direct)
+       ;; Bare or sub-path filename: look up in current project files
+       ((and (not (file-name-absolute-p raw))
+             (string-match-p "\\.[[:alnum:]]+\\'" raw))
+        (when-let* ((proj (ignore-errors (project-current nil default-directory)))
+                    (files (ignore-errors (project-files proj)))
+                    (suffix (concat "/" raw)))
+          (cl-find-if (lambda (f)
+                        (or (equal (file-name-nondirectory f) raw)
+                            (string-suffix-p suffix f)))
+                      files)))
+       (t nil)))))
+
+(defun agy-emash-ui--file-token-at-point ()
+  "Extract an existing file path and optional line near point, or nil.
+Handles CJK text adjacency, surrounding punctuation, `:LINE', `:LINE:COL',
+and `#L<line>' suffixes."
+  (save-excursion
+    (let* ((bol (line-beginning-position))
+           (eol (line-end-position))
+           ;; Restrict to ASCII path characters so adjacent CJK text splits cleanly.
+           (path-chars "a-zA-Z0-9_./:~#+@%=-")
+           (beg (progn (skip-chars-backward path-chars bol) (point)))
+           (end (progn (skip-chars-forward path-chars eol) (point)))
+           (raw (buffer-substring-no-properties beg end)))
+      ;; Trim trailing sentence punctuation (`.' or `:' left at end)
+      (setq raw (replace-regexp-in-string "[.:]+\\'" "" raw))
+      (when (and (not (string-empty-p raw))
+                 ;; Ignore pure numbers/words without path or extension cues
+                 (or (string-match-p "[/.~]" raw)
+                     (string-match-p ":\\(?:[0-9]+\\)" raw)))
+        (let ((path raw)
+              (line nil))
+          (cond
+           ((string-match "\\`\\(.+?\\)#L\\([0-9]+\\)\\(?:-[0-9L]+\\)?\\'" raw)
+            (setq path (match-string 1 raw)
+                  line (string-to-number (match-string 2 raw))))
+           ((string-match "\\`\\(.+?\\):\\([0-9]+\\)\\(?::[0-9]+\\)?\\'" raw)
+            (setq path (match-string 1 raw)
+                  line (string-to-number (match-string 2 raw)))))
+          (when-let* ((resolved (agy-emash-ui--resolve-existing-file path)))
+            (list :kind 'file :path resolved :line line)))))))
+
+(defun agy-emash-ui--hyperbole-at-point ()
+  "Return Hyperbole action target at point in `agy-emash-mode', or nil."
+  (or
+   ;; 1. Rendered Markdown link (`[label](file://...)')
+   (when-let* ((url (get-text-property (point) 'agy-emash-link-url)))
+     (list :kind 'link :url url))
+   ;; 2. File path token in thinking block, tool body, prose, or header
+   (agy-emash-ui--file-token-at-point)
+   ;; 3. Tool card header carrying `:location'
+   (when (get-text-property (point) 'agy-emash-fragment-header)
+     (when-let* ((state (get-text-property (point) 'agy-emash-fragment-state))
+                 (loc (plist-get state :location))
+                 (resolved (or (agy-emash-ui--resolve-existing-file loc) loc)))
+       (list :kind 'file :path resolved :line nil)))))
+
+(defun agy-emash-ui--hyperbole-act (target &optional other-window)
+  "Open Hyperbole TARGET (file or link) resolved in `agy-emash-mode'."
+  (pcase (plist-get target :kind)
+    ('link (agy-emash-ui-open-link (plist-get target :url) other-window))
+    ('file (agy-emash-ui-open-file
+            (plist-get target :path) (plist-get target :line) other-window))))
+
+(defun agy-emash-ui--hyperbole-assist (target)
+  "Open Hyperbole TARGET in another window (Assist Key)."
+  (agy-emash-ui--hyperbole-act target t))
+
+(with-eval-after-load 'hyperbole
+  (let ((entry '((and (derived-mode-p 'agy-emash-mode)
+                      (setq hkey-value (agy-emash-ui--hyperbole-at-point)))
+                 . ((agy-emash-ui--hyperbole-act hkey-value)
+                    . (agy-emash-ui--hyperbole-assist hkey-value)))))
+    (when (boundp 'hkey-alist)
+      (unless (member entry hkey-alist)
+        (push entry hkey-alist)))
+    (when (boundp 'hmouse-alist)
+      (unless (member entry hmouse-alist)
+        (push entry hmouse-alist)))))
 
 ;;; Collapsible fragments
 
