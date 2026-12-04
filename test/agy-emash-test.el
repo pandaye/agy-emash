@@ -414,6 +414,55 @@ Returns (CONN . SENT-CELL) where (car SENT-CELL) is newest-first sent lines."
       (should (= (length (car sent)) 1))
       (should-not messages))))
 
+(ert-deftest agy-emash-test-default-model-effort-and-title-rename ()
+  "Verify default model/effort auto-selection and late title buffer renaming."
+  (let ((agy-emash-default-model "gemini-4-hydrogen")
+        (agy-emash-default-effort "high"))
+    (pcase-let* ((`(,conn . ,sent) (agy-emash-test--make-mock-conn))
+                 (buf (agy-emash--prepare-chat-buffer "s-new" "/tmp" "New Session")))
+      (unwind-protect
+          (progn
+            (agy-emash--bind-session buf conn "s-new" "/tmp" "New Session")
+            (should (equal (buffer-name buf) "*New Session*"))
+            (with-current-buffer buf
+              (agy-emash--apply-session-meta
+               (agy-emash-test--json
+                "{\"configOptions\":[{\"id\":\"model\",\"currentValue\":\"gemini-4-neon\",\"options\":[{\"value\":\"gemini-4-neon\",\"name\":\"Gemini 4 Neon\"},{\"value\":\"gemini-4-hydrogen\",\"name\":\"Gemini 4 Hydrogen\"}]},{\"id\":\"thought_level\",\"currentValue\":\"low\",\"options\":[{\"value\":\"low\",\"name\":\"Low\"},{\"value\":\"high\",\"name\":\"High\"}]}]}")))
+            (agy-emash--apply-default-config buf conn "s-new")
+            ;; First request switches model to gemini-4-hydrogen
+            (should (= (length (car sent)) 1))
+            (let ((req1 (agy-emash-test--json (caar sent))))
+              (should (equal (gethash "method" req1) "session/set_config_option"))
+              (should (equal (gethash "configId" (gethash "params" req1)) "model"))
+              (should (equal (gethash "value" (gethash "params" req1))
+                             "gemini-4-hydrogen"))
+              ;; Server responds with updated model, effort still low
+              (agy-emash-test--feed
+               conn
+               (format "{\"jsonrpc\":\"2.0\",\"id\":%d,\"result\":{\"configOptions\":[{\"id\":\"model\",\"currentValue\":\"gemini-4-hydrogen\",\"options\":[{\"value\":\"gemini-4-hydrogen\",\"name\":\"Gemini 4 Hydrogen\"}]},{\"id\":\"thought_level\",\"currentValue\":\"low\",\"options\":[{\"value\":\"low\",\"name\":\"Low\"},{\"value\":\"high\",\"name\":\"High\"}]}]}}"
+                       (gethash "id" req1))))
+            ;; Second request switches thought_level to high
+            (should (= (length (car sent)) 2))
+            (let ((req2 (agy-emash-test--json (caar sent))))
+              (should (equal (gethash "configId" (gethash "params" req2))
+                             "thought_level"))
+              (should (equal (gethash "value" (gethash "params" req2)) "high"))
+              (agy-emash-test--feed
+               conn
+               (format "{\"jsonrpc\":\"2.0\",\"id\":%d,\"result\":{\"configOptions\":[{\"id\":\"model\",\"currentValue\":\"gemini-4-hydrogen\",\"options\":[{\"value\":\"gemini-4-hydrogen\",\"name\":\"Gemini 4 Hydrogen\"}]},{\"id\":\"thought_level\",\"currentValue\":\"high\",\"options\":[{\"value\":\"low\",\"name\":\"Low\"},{\"value\":\"high\",\"name\":\"High\"}]}]}}"
+                       (gethash "id" req2))))
+            (with-current-buffer buf
+              (let ((ml (agy-emash-render-mode-line)))
+                (should (string-match-p "Gemini 4 Hydrogen" ml))
+                (should (string-match-p "high" ml))))
+            ;; Late `session_info_update' renames buffer from *New Session*
+            (agy-emash-test--feed
+             conn
+             "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s-new\",\"update\":{\"sessionUpdate\":\"session_info_update\",\"title\":\"Hydrogen Session\"}}}")
+            (should (equal (buffer-name buf) "*Hydrogen Session*")))
+        (when (buffer-live-p buf)
+          (kill-buffer buf))))))
+
 (ert-deftest agy-emash-test-non-intrusive-permission-queue ()
   "Verify permission requests never steal focus from another buffer."
   (let ((agy-emash-input--pending-permissions nil)

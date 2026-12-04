@@ -40,6 +40,20 @@
 (require 'agy-emash-input)
 (require 'agy-emash-session)
 
+(defcustom agy-emash-default-model "gemini-4-hydrogen"
+  "Default model ID (`configId: \"model\"') applied when opening a session.
+Set to nil to keep the ACP server default."
+  :type '(choice (string :tag "Model ID (e.g. gemini-4-hydrogen)")
+                 (const :tag "Server default" nil))
+  :group 'agy-emash)
+
+(defcustom agy-emash-default-effort "high"
+  "Default thinking level (`configId: \"thought_level\"') when opening a session.
+Set to nil to keep the ACP server default."
+  :type '(choice (string :tag "Thinking level (low/medium/high/xhigh)")
+                 (const :tag "Server default" nil))
+  :group 'agy-emash)
+
 (defvar-local agy-emash--conn nil
   "ACP connection bound to this chat buffer.")
 
@@ -102,6 +116,70 @@
                    (truncate-string-to-width title 28 nil nil "…")
                  (substring session-id 0 (min 8 (length session-id))))))
     (format "*%s*" short)))
+
+(defun agy-emash--update-buffer-title (title)
+  "Rename the current chat buffer to reflect updated session TITLE."
+  (let ((trimmed (and (stringp title) (string-trim title))))
+    (when (and trimmed (not (string-empty-p trimmed)))
+      (let ((target (agy-emash--buffer-name
+                     (or agy-emash--session-id "session") trimmed)))
+        (unless (equal (buffer-name) target)
+          (rename-buffer target t))))))
+
+(setq agy-emash-render-title-fn #'agy-emash--update-buffer-title)
+
+(defun agy-emash--config-option-available-p (config-options config-id value)
+  "Return non-nil when CONFIG-ID in CONFIG-OPTIONS admits VALUE."
+  (let ((ok nil))
+    (when (and (stringp value) (sequencep config-options))
+      (seq-doseq (opt config-options)
+        (when (equal (agy-emash-acp--hash-get opt "id") config-id)
+          (let ((items (agy-emash-acp--hash-get opt "options")))
+            (when (sequencep items)
+              (seq-doseq (item items)
+                (when (equal (agy-emash-acp--hash-get item "value") value)
+                  (setq ok t))))))))
+    ok))
+
+(defun agy-emash--apply-default-config (buf conn session-id)
+  "Apply `agy-emash-default-model' and `agy-emash-default-effort' to BUF.
+Runs sequentially so `thought_level' is evaluated after any model switch."
+  (when (and (buffer-live-p buf) (agy-emash-acp-live-p conn))
+    (with-current-buffer buf
+      (let* ((opts agy-emash-render--config-options)
+             (cur-model (agy-emash-render--config-current "model"))
+             (want-model agy-emash-default-model)
+             (need-model
+              (and want-model
+                   (not (equal cur-model want-model))
+                   (agy-emash--config-option-available-p
+                    opts "model" want-model)))
+             (apply-effort
+              (lambda ()
+                (when (and (buffer-live-p buf) (agy-emash-acp-live-p conn))
+                  (with-current-buffer buf
+                    (let* ((cur-opts agy-emash-render--config-options)
+                           (cur-effort (agy-emash-render--config-current "thought_level"))
+                           (want-effort agy-emash-default-effort))
+                      (when (and want-effort
+                                 (not (equal cur-effort want-effort))
+                                 (agy-emash--config-option-available-p
+                                  cur-opts "thought_level" want-effort))
+                        (agy-emash-acp-set-config-option
+                         conn session-id "thought_level" want-effort
+                         (lambda (ok res)
+                           (when (and ok (buffer-live-p buf))
+                             (with-current-buffer buf
+                               (agy-emash--apply-session-meta res))))))))))))
+        (if need-model
+            (agy-emash-acp-set-config-option
+             conn session-id "model" want-model
+             (lambda (ok res)
+               (when (and ok (buffer-live-p buf))
+                 (with-current-buffer buf
+                   (agy-emash--apply-session-meta res)))
+               (funcall apply-effort)))
+          (funcall apply-effort))))))
 
 (defun agy-emash--apply-session-meta (res)
   "Store `configOptions' and fallback model info from response RES."
@@ -175,6 +253,7 @@
                 (agy-emash--bind-session buf conn-or-err sid dir "New Session")
                 (with-current-buffer buf
                   (agy-emash--apply-session-meta res)
+                  (agy-emash--apply-default-config buf conn-or-err sid)
                   (goto-char (point-max)))
                 (pop-to-buffer buf)))))))
      #'agy-emash-input-handle-permission)))
@@ -210,6 +289,8 @@
                     (if load-ok
                         (progn
                           (agy-emash--apply-session-meta res)
+                          (agy-emash--apply-default-config
+                           buf conn-or-err session-id)
                           (goto-char (point-max)))
                       (agy-emash-render-error
                        (agy-emash-acp-error-message res)))))))))

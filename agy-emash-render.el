@@ -93,6 +93,9 @@ Press `C-u C-c C-r' in a chat buffer to temporarily load the full history."
 (defvar-local agy-emash-render--title nil
   "Current session title.")
 
+(defvar agy-emash-render-title-fn nil
+  "Optional callback (TITLE) invoked in a chat buffer when its title updates.")
+
 (defvar-local agy-emash-render--last-user-text nil
   "Last optimistically rendered user message text (for dedup if echoed).")
 
@@ -639,6 +642,8 @@ Returns (HIDDEN-TURNS . KEPT-EVENTS)."
         ("session_info_update"
          (when-let* ((title (agy-emash-acp--hash-get upd "title")))
            (setq agy-emash-render--title title)
+           (when (functionp agy-emash-render-title-fn)
+             (funcall agy-emash-render-title-fn title))
            (force-mode-line-update)))))))
 
 (defun agy-emash-render-handle-update (upd)
