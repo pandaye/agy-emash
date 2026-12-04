@@ -439,9 +439,7 @@ Never steals focus from another buffer or an active minibuffer."
                          (agy-emash-input--should-auto-approve-p params policy)
                          (agy-emash-input--pick-allow-option params))))
     (if allow-oid
-        (progn
-          (agy-emash-acp-reply-permission conn req-id allow-oid)
-          (message "agy-emash: auto-approved [%s]" title))
+        (agy-emash-acp-reply-permission conn req-id allow-oid)
       (let ((item (list :conn conn
                         :req-id req-id
                         :params params

@@ -398,7 +398,21 @@ Returns (CONN . SENT-CELL) where (car SENT-CELL) is newest-first sent lines."
     (should-not (agy-emash-input--should-auto-approve-p danger-cmd 'all-safe))
     (should-not (agy-emash-input--should-auto-approve-p chained-cmd 'all-safe))
     ;; `all' approves everything
-    (should (agy-emash-input--should-auto-approve-p danger-cmd 'all))))
+    (should (agy-emash-input--should-auto-approve-p danger-cmd 'all)))
+
+  ;; Auto-approve replies silently without emitting echo-area messages
+  (let ((agy-emash-auto-approve-policy 'all-safe)
+        (messages nil))
+    (pcase-let* ((`(,conn . ,sent)
+                  (agy-emash-test--make-mock-conn #'agy-emash-input-handle-permission)))
+      (cl-letf (((symbol-function 'message)
+                 (lambda (fmt &rest args)
+                   (push (apply #'format fmt args) messages))))
+        (agy-emash-test--feed
+         conn
+         "{\"jsonrpc\":\"2.0\",\"id\":\"9\",\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s1\",\"toolCall\":{\"toolCallId\":\"c9\",\"name\":\"run_command\",\"title\":\"echo ok\",\"kind\":\"execute\",\"status\":\"pending\",\"args\":{\"CommandLine\":\"echo ok\"}},\"options\":[{\"optionId\":\"allow\",\"name\":\"Allow\",\"kind\":\"allow_once\"}]}}"))
+      (should (= (length (car sent)) 1))
+      (should-not messages))))
 
 (ert-deftest agy-emash-test-non-intrusive-permission-queue ()
   "Verify permission requests never steal focus from another buffer."
