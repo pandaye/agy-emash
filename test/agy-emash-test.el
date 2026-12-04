@@ -255,8 +255,13 @@ Returns (CONN . SENT-CELL) where (car SENT-CELL) is newest-first sent lines."
     (let ((pos (match-beginning 0)))
       (should (eq (get-text-property pos 'face) 'agy-emash-markdown-list-4-face))
       (should (equal (get-text-property pos 'display) "▫")))
-    ;; Blockquote renders inline bold
+    ;; Blockquote renders accent bar, readable quote face, wrap-prefix, and inline bold
     (forward-line 1)
+    (should (eq (get-text-property (point) 'face)
+                'agy-emash-markdown-quote-bar-face))
+    (should (equal (substring-no-properties (get-text-property (point) 'wrap-prefix))
+                   "│ "))
+    (should-not (eq (face-attribute 'agy-emash-markdown-quote-face :inherit) 'shadow))
     (search-forward "bold")
     (let ((f (get-text-property (match-beginning 0) 'face)))
       (should (memq 'bold f))

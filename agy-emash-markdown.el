@@ -80,8 +80,15 @@
   :group 'agy-emash)
 
 (defface agy-emash-markdown-quote-face
-  '((t :inherit shadow :slant italic))
-  "Face for Markdown blockquotes."
+  '((((background light)) :foreground "#475569" :slant italic)
+    (t                    :foreground "#c0c0c0" :slant italic))
+  "Face for Markdown blockquote text."
+  :group 'agy-emash)
+
+(defface agy-emash-markdown-quote-bar-face
+  '((((background light)) :foreground "#64748b" :weight bold)
+    (t                    :foreground "#83a598" :weight bold))
+  "Face for the vertical bar prefix of Markdown blockquotes."
   :group 'agy-emash)
 
 (defface agy-emash-markdown-list-1-face
@@ -542,12 +549,16 @@ Runs with `buffer-undo-list' bound to t."
              ;; Blockquote
              ((looking-at "^>[ \t]?\\(.*\\)$")
               (setq list-stack nil)
-              (let ((text (match-string 1)))
+              (let* ((text (match-string 1))
+                     (bar (propertize "│ "
+                                      'face 'agy-emash-markdown-quote-bar-face
+                                      'font-lock-face 'agy-emash-markdown-quote-bar-face)))
                 (delete-region bol eol)
-                (insert "│ " text)
+                (insert bar text)
                 (agy-emash-markdown--fontify-inline (+ bol 2) (line-end-position))
-                (add-face-text-property bol (line-end-position)
-                                        'agy-emash-markdown-quote-face t)))
+                (add-face-text-property (+ bol 2) (line-end-position)
+                                        'agy-emash-markdown-quote-face t)
+                (put-text-property bol (line-end-position) 'wrap-prefix bar)))
              ;; Ordered or unordered list item (level-colored marker + hanging wrap)
              ((looking-at "^\\([ \t]*\\)\\([0-9]+[.)]\\|[-*+]\\)\\([ \t]+\\)\\(.*\\)$")
               (let* ((raw-indent (match-string 1))
