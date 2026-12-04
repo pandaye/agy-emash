@@ -100,7 +100,8 @@ Set to nil to keep the ACP server default."
   (setq-local mode-line-misc-info
               (append (copy-sequence (default-value 'mode-line-misc-info))
                       '((:eval (agy-emash-render-mode-line)))))
-  (add-hook 'completion-at-point-functions #'agy-emash-input-capf nil t)
+  (add-hook 'completion-at-point-functions #'agy-emash-input-file-capf nil t)
+  (add-hook 'completion-at-point-functions #'agy-emash-input-command-capf nil t)
   (add-hook 'kill-buffer-hook #'agy-emash--on-kill-buffer nil t)
   (agy-emash-render-reset-state)
   (agy-emash-input-setup))

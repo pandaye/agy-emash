@@ -21,6 +21,21 @@
 (require 'agy-emash-ui)
 (require 'agy-emash-render)
 
+(defcustom agy-emash-input-files-cache-ttl 5.0
+  "Seconds to cache workspace file candidates for `@' completion (nil disables)."
+  :type '(choice (number :tag "TTL in seconds")
+                 (const :tag "Disable cache" nil))
+  :group 'agy-emash)
+
+(defcustom agy-emash-input-max-files 4000
+  "Maximum number of workspace files indexed for `@' completion (nil = all)."
+  :type '(choice (integer :tag "Max files")
+                 (const :tag "Unlimited" nil))
+  :group 'agy-emash)
+
+(defvar-local agy-emash-input--files-cache nil
+  "Cached workspace file list as (TIMESTAMP ROOT . FILES).")
+
 (defvar-local agy-emash-input--start nil
   "Marker (insertion-type nil) right after the read-only `❯ ' prompt.")
 
@@ -125,7 +140,8 @@ and `:title'.")
       (insert sep prompt)
       (setq agy-emash-ui--composer-start (copy-marker sep-start t)
             agy-emash-input--start (copy-marker (point) nil))))
-  (setq buffer-undo-list nil)
+  (setq agy-emash-input--files-cache nil
+        buffer-undo-list nil)
   (set-buffer-modified-p nil)
   (add-hook 'pre-command-hook #'agy-emash-input--pre-command-jump nil t))
 
@@ -225,60 +241,99 @@ and `:title'.")
 ;;; CAPF completion (`/` commands & `@` workspace files)
 
 (defun agy-emash-input--workspace-files ()
-  "Return relative file paths in the current workspace (capped for speed)."
-  (let* ((root (expand-file-name default-directory))
-         (proj (ignore-errors (project-current nil root)))
-         (files (if proj
-                    (ignore-errors (project-files proj))
-                  (directory-files-recursively root ".*" nil
-                                               (lambda (dir)
-                                                 (not (string-match-p
-                                                       "/\\.git\\'" dir))))))
-         (res nil)
-         (count 0))
-    (dolist (f files)
-      (when (< count 400)
-        (push (file-relative-name f root) res)
-        (setq count (1+ count))))
-    (nreverse res)))
+  "Return relative file paths in the current workspace, cached briefly."
+  (let* ((root (file-name-as-directory (expand-file-name default-directory)))
+         (now (float-time))
+         (ttl agy-emash-input-files-cache-ttl)
+         (cached agy-emash-input--files-cache))
+    (if (and (numberp ttl) (> ttl 0)
+             cached
+             (equal (cadr cached) root)
+             (< (- now (car cached)) ttl))
+        (cddr cached)
+      (let* ((proj (ignore-errors (project-current nil root)))
+             (files (if proj
+                        (ignore-errors (project-files proj))
+                      (directory-files-recursively
+                       root ".*" nil
+                       (lambda (dir)
+                         (not (string-match-p "/\\.\\(?:git\\|hg\\|svn\\)\\'" dir))))))
+             (root-len (length root))
+             (limit agy-emash-input-max-files)
+             (res nil)
+             (count 0))
+        (cl-block nil
+          (dolist (f files)
+            (when (and (integerp limit) (>= count limit))
+              (cl-return))
+            (let ((rel (if (string-prefix-p root f)
+                           (substring f root-len)
+                         (file-relative-name f root))))
+              (unless (string-empty-p rel)
+                (push rel res)
+                (setq count (1+ count))))))
+        (setq res (nreverse res))
+        (when (and (numberp ttl) (> ttl 0))
+          (setq agy-emash-input--files-cache (cons now (cons root res))))
+        res))))
 
-(defun agy-emash-input-capf ()
-  "Completion-at-point function for `/` ACP commands and `@` local files."
+(defun agy-emash-input--capf-exit (_cand status)
+  "Insert a trailing space after completing a `/` command or `@' file."
+  (when (memq status '(finished sole))
+    (unless (memq (char-after) '(?\s ?\t))
+      (insert " "))))
+
+(defun agy-emash-input--token-bounds (regexp)
+  "Match REGEXP group 1 before point inside editable input; return (BEG . PT)."
   (when (>= (point) (agy-emash-input-start-pos))
     (let ((input-start (agy-emash-input-start-pos))
           (pt (point)))
       (save-excursion
         (save-restriction
           (narrow-to-region input-start pt)
-          (cond
-           ;; `/` command completion
-           ((re-search-backward "\\(?:^\\|[ \t\n]\\)\\(/[[:alnum:]_.-]*\\)\\="
-                                nil t)
-            (let* ((beg (match-beginning 1))
-                   (table (let ((alist nil))
-                            (when agy-emash-render--available-commands
-                              (seq-doseq (cmd agy-emash-render--available-commands)
-                                (let ((name (agy-emash-acp--hash-get cmd "name"))
-                                      (desc (agy-emash-acp--hash-get cmd "description")))
-                                  (when (stringp name)
-                                    (push (cons (concat "/" name) (or desc ""))
-                                          alist)))))
-                            (nreverse alist))))
-              (when table
-                (list beg pt (mapcar #'car table)
-                      :exclusive 'no
-                      :annotation-function
-                      (lambda (cand)
-                        (when-let* ((desc (cdr (assoc cand table))))
-                          (unless (string-empty-p desc)
-                            (concat "  " (truncate-string-to-width desc 56 nil nil "…")))))))))
-           ;; `@` workspace file completion
-           ((re-search-backward "\\(?:^\\|[ \t\n]\\)\\(@[^ \t\n]*\\)\\="
-                                nil t)
-            (let* ((beg (1+ (match-beginning 1)))
-                   (files (agy-emash-input--workspace-files)))
-              (when files
-                (list beg pt files :exclusive 'no))))))))))
+          (when (re-search-backward regexp nil t)
+            (cons (match-beginning 1) pt)))))))
+
+(defun agy-emash-input-command-capf ()
+  "Completion-at-point function for `/` ACP commands."
+  (when-let* ((bounds (agy-emash-input--token-bounds
+                       "\\(?:^\\|[ \t\n]\\)\\(/[[:alnum:]_.-]*\\)\\="))
+              (table (let ((alist nil))
+                       (when agy-emash-render--available-commands
+                         (seq-doseq (cmd agy-emash-render--available-commands)
+                           (let ((name (agy-emash-acp--hash-get cmd "name"))
+                                 (desc (agy-emash-acp--hash-get cmd "description")))
+                             (when (stringp name)
+                               (push (cons (concat "/" name) (or desc ""))
+                                     alist)))))
+                       (nreverse alist))))
+    (list (car bounds) (cdr bounds) (mapcar #'car table)
+          :exclusive 'no
+          :company-prefix-length t
+          :company-kind (lambda (_) 'function)
+          :exit-function #'agy-emash-input--capf-exit
+          :annotation-function
+          (lambda (cand)
+            (when-let* ((desc (cdr (assoc cand table))))
+              (unless (string-empty-p desc)
+                (concat "  " (truncate-string-to-width desc 56 nil nil "…"))))))))
+
+(defun agy-emash-input-file-capf ()
+  "Completion-at-point function for `@' workspace files."
+  (when-let* ((bounds (agy-emash-input--token-bounds
+                       "\\(?:^\\|[ \t\n]\\)\\(@[^ \t\n]*\\)\\="))
+              (files (agy-emash-input--workspace-files)))
+    (list (1+ (car bounds)) (cdr bounds) files
+          :exclusive 'no
+          :category 'agy-emash-file
+          :company-prefix-length t
+          :company-kind (lambda (_) 'file)
+          :exit-function #'agy-emash-input--capf-exit)))
+
+(defun agy-emash-input-capf ()
+  "Combined CAPF for `/` ACP commands and `@` workspace files."
+  (or (agy-emash-input-command-capf)
+      (agy-emash-input-file-capf)))
 
 ;;; Permission approval (`session/request_permission')
 

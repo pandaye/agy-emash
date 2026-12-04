@@ -358,13 +358,81 @@ Returns (CONN . SENT-CELL) where (car SENT-CELL) is newest-first sent lines."
     (agy-emash-input-history-next)
     (should (equal (agy-emash-input-text) "unsent draft"))
 
-    ;; Slash CAPF
-    (agy-emash-input-replace "/com")
+    ;; Slash CAPF triggers immediately at `/', supplies metadata, and exits with space
+    (should (memq #'agy-emash-input-command-capf completion-at-point-functions))
+    (should (memq #'agy-emash-input-file-capf completion-at-point-functions))
+    (agy-emash-input-replace "/")
     (goto-char (point-max))
-    (let ((capf (agy-emash-input-capf)))
+    (let ((capf (agy-emash-input-command-capf)))
       (should capf)
       (should (member "/compact" (nth 2 capf)))
-      (should (member "/goal" (nth 2 capf))))))
+      (should (member "/goal" (nth 2 capf)))
+      (should (eq (plist-get (nthcdr 3 capf) :company-prefix-length) t))
+      (should (eq (funcall (plist-get (nthcdr 3 capf) :company-kind) "/compact")
+                  'function))
+      (should (string-match-p
+               "Compact conversation"
+               (funcall (plist-get (nthcdr 3 capf) :annotation-function) "/compact"))))
+
+    ;; Exit function appends trailing space once without duplicating existing spaces
+    (agy-emash-input-replace "/compact")
+    (goto-char (point-max))
+    (let ((exit (plist-get (nthcdr 3 (agy-emash-input-command-capf)) :exit-function)))
+      (funcall exit "/compact" 'exact)
+      (should (equal (agy-emash-input-text) "/compact"))
+      (funcall exit "/compact" 'finished)
+      (should (equal (agy-emash-input-text) "/compact "))
+      (goto-char (1- (point-max)))
+      (funcall exit "/compact" 'finished)
+      (should (equal (agy-emash-input-text) "/compact ")))
+
+    ;; Combined CAPF stays nil on plain prose
+    (agy-emash-input-replace "hello world")
+    (goto-char (point-max))
+    (should-not (agy-emash-input-capf))))
+
+(ert-deftest agy-emash-test-file-capf-cache-and-exit-space ()
+  "Verify `@' file CAPF avoids 400-file truncation, caches, and appends space."
+  (let* ((tmp-dir (file-name-as-directory (make-temp-file "agy-capf-" t)))
+         (fake-files (cl-loop for i from 1 to 500
+                              collect (format "%sfile-%03d.el" tmp-dir i)))
+         (scan-count 0))
+    (unwind-protect
+        (cl-letf (((symbol-function 'project-current)
+                   (lambda (&optional _maybe-prompt _dir) 'mock-proj))
+                  ((symbol-function 'project-files)
+                   (lambda (_proj)
+                     (setq scan-count (1+ scan-count))
+                     fake-files)))
+          (with-temp-buffer
+            (setq default-directory tmp-dir)
+            (agy-emash-mode)
+            ;; Typing bare `@' immediately triggers file CAPF with empty prefix
+            (agy-emash-input-replace "check @")
+            (goto-char (point-max))
+            (let* ((capf (agy-emash-input-file-capf))
+                   (beg (nth 0 capf))
+                   (end (nth 1 capf))
+                   (cands (nth 2 capf))
+                   (props (nthcdr 3 capf)))
+              (should capf)
+              (should (= beg end))
+              (should (= (length cands) 500))
+              (should (member "file-500.el" cands))
+              (should (eq (plist-get props :category) 'agy-emash-file))
+              (should (eq (plist-get props :company-prefix-length) t))
+              (should (eq (plist-get props :exclusive) 'no))
+              ;; Subsequent query within TTL reuses cached file list
+              (agy-emash-input-replace "check @file-500")
+              (goto-char (point-max))
+              (should (agy-emash-input-file-capf))
+              (should (= scan-count 1))
+              ;; Completing `@' token appends a single trailing space
+              (agy-emash-input-replace "check @file-500.el")
+              (goto-char (point-max))
+              (funcall (plist-get props :exit-function) "file-500.el" 'finished)
+              (should (equal (agy-emash-input-text) "check @file-500.el ")))))
+      (delete-directory tmp-dir t))))
 
 (ert-deftest agy-emash-test-session-list-and-load-replay ()
   "Verify session list grouping and `session/load' history replay."
