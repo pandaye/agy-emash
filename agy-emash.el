@@ -113,10 +113,11 @@ Set to nil to keep the ACP server default."
 
 (defun agy-emash--buffer-name (session-id &optional title)
   "Compute a readable buffer name for SESSION-ID and optional TITLE."
-  (let ((short (if (and (stringp title) (not (string-empty-p title)))
-                   (truncate-string-to-width title 28 nil nil "…")
-                 (substring session-id 0 (min 8 (length session-id))))))
-    (format "*%s*" short)))
+  (let* ((raw (and (stringp title) (string-trim title)))
+         (short (if (and raw (not (string-empty-p raw)))
+                    (truncate-string-to-width raw 28 nil nil "…")
+                  (substring session-id 0 (min 8 (length session-id))))))
+    (format "agy: %s" short)))
 
 (defun agy-emash--update-buffer-title (title)
   "Rename the current chat buffer to reflect updated session TITLE."
@@ -619,10 +620,11 @@ requests are already queued for this chat, auto-approves eligible ones."
             (setq-local mode-line-misc-info
                         (append (copy-sequence (default-value 'mode-line-misc-info))
                                 '((:eval (agy-emash-render-mode-line))))))
-          (let ((name (buffer-name)))
-            (when (string-match-p "\\`\\*?agy:" name)
-              (rename-buffer (replace-regexp-in-string "\\`\\(\\*?\\)agy:" "\\1" name)
-                             t)))
+          (when agy-emash--session-id
+            (let ((target (agy-emash--buffer-name
+                           agy-emash--session-id agy-emash-render--title)))
+              (unless (equal (buffer-name) target)
+                (rename-buffer target t))))
           (force-mode-line-update))))))
 
 ;;;###autoload

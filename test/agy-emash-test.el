@@ -92,7 +92,8 @@ Returns (CONN . SENT-CELL) where (car SENT-CELL) is newest-first sent lines."
     (should (string-match-p "low" (agy-emash-render-mode-line)))
     (should (string-match-p "2%%" (agy-emash-render-mode-line)))
     (should (member '(:eval (agy-emash-render-mode-line)) mode-line-misc-info))
-    (should-not (string-match-p "agy:" (agy-emash--buffer-name "s1" "Demo")))
+    (should (equal (agy-emash--buffer-name "s1" "Demo") "agy: Demo"))
+    (should (equal (agy-emash--buffer-name "1234567890" nil) "agy: 12345678"))
 
     ;; Thinking chunk
     (agy-emash-render-handle-update
@@ -592,7 +593,7 @@ Returns (CONN . SENT-CELL) where (car SENT-CELL) is newest-first sent lines."
       (unwind-protect
           (progn
             (agy-emash--bind-session buf conn "s-new" "/tmp" "New Session")
-            (should (equal (buffer-name buf) "*New Session*"))
+            (should (equal (buffer-name buf) "agy: New Session"))
             (with-current-buffer buf
               (agy-emash--apply-session-meta
                (agy-emash-test--json
@@ -624,11 +625,11 @@ Returns (CONN . SENT-CELL) where (car SENT-CELL) is newest-first sent lines."
               (let ((ml (agy-emash-render-mode-line)))
                 (should (string-match-p "Gemini 4 Hydrogen" ml))
                 (should (string-match-p "high" ml))))
-            ;; Late `session_info_update' renames buffer from *New Session*
+            ;; Late `session_info_update' renames buffer from `agy: New Session'
             (agy-emash-test--feed
              conn
              "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s-new\",\"update\":{\"sessionUpdate\":\"session_info_update\",\"title\":\"Hydrogen Session\"}}}")
-            (should (equal (buffer-name buf) "*Hydrogen Session*")))
+            (should (equal (buffer-name buf) "agy: Hydrogen Session")))
         (when (buffer-live-p buf)
           (kill-buffer buf))))))
 
