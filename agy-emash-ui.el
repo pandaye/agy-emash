@@ -377,14 +377,20 @@ Uses `agy-emash-ui--fragment-index' for O(1) lookup, falling back to scan."
                    (folded "▸ ")
                    (t "▾ ")))
          (header-line
-          (propertize (concat (propertize chevron 'face 'agy-emash-meta-face)
-                              header "\n")
-                      'keymap agy-emash-ui-header-map
-                      'mouse-face 'highlight
-                      'help-echo (if location
-                                     (format "RET/TAB: toggle | o: open %s" location)
-                                   "RET/TAB: toggle details")
-                      'agy-emash-fragment-header t))
+          (concat
+           (propertize (concat (propertize chevron 'face 'agy-emash-meta-face)
+                               header)
+                       'keymap agy-emash-ui-header-map
+                       'mouse-face 'highlight
+                       'help-echo (if location
+                                      (format "RET/TAB: toggle | o: open %s" location)
+                                    "RET/TAB: toggle details")
+                       'agy-emash-fragment-header t)
+           ;; Keep the trailing newline outside `mouse-face' so adjacent folded
+           ;; headers do not merge into one contiguous hover-highlight block.
+           (propertize "\n"
+                       'keymap agy-emash-ui-header-map
+                       'agy-emash-fragment-header t)))
          (body-text
           (if (and has-body (not folded))
               (concat body (if (string-suffix-p "\n" body) "" "\n"))

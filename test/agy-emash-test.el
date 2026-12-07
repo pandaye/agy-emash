@@ -741,5 +741,21 @@ Returns (CONN . SENT-CELL) where (car SENT-CELL) is newest-first sent lines."
           (kill-buffer chat-buf)
           (kill-buffer other-buf))))))
 
+(ert-deftest agy-emash-test-adjacent-folded-fragments-isolate-mouse-face ()
+  "Verify consecutive folded fragment headers do not share a contiguous `mouse-face'."
+  (with-temp-buffer
+    (agy-emash-mode)
+    (agy-emash-ui-upsert-fragment "f1" :header "Think 1" :body "b1" :folded t)
+    (agy-emash-ui-upsert-fragment "f2" :header "Tool 2" :body "b2" :folded t)
+    (let* ((b1 (agy-emash-ui-find-fragment "f1"))
+           (b2 (agy-emash-ui-find-fragment "f2"))
+           (eol1 (1- (cdr b1))))
+      (should (eq (get-text-property (car b1) 'mouse-face) 'highlight))
+      (should-not (get-text-property eol1 'mouse-face))
+      (should (eq (get-text-property eol1 'keymap) agy-emash-ui-header-map))
+      (should (eq (get-text-property (car b2) 'mouse-face) 'highlight))
+      ;; `next-single-property-change' from `car b1' stops at `eol1', not `cdr b2'.
+      (should (= (next-single-property-change (car b1) 'mouse-face) eol1)))))
+
 (provide 'agy-emash-test)
 ;;; agy-emash-test.el ends here
