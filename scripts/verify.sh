@@ -4,18 +4,27 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+CORE_DIR="${EMASH_CORE_DIR:-}"
+if [ -z "$CORE_DIR" ]; then
+  if [ -d "$ROOT/../emash-core" ]; then
+    CORE_DIR="$ROOT/../emash-core"
+  else
+    CORE_DIR=$(ls -d "$HOME/.emacs.d/elpa/emash-core"* 2>/dev/null | head -n 1 || true)
+  fi
+fi
+
+if [ -z "$CORE_DIR" ] || [ ! -f "$CORE_DIR/emash-core.el" ]; then
+  echo "FAIL: cannot locate emash-core (set EMASH_CORE_DIR)"
+  exit 1
+fi
+
 FILES=(
   agy-emash-acp.el
-  agy-emash-ui.el
-  agy-emash-markdown.el
-  agy-emash-render.el
-  agy-emash-input.el
-  agy-emash-session.el
   agy-emash.el
 )
 
 echo "==> 1. Byte-compile production modules (free-variable warnings fail)"
-COMPILE_OUT=$(emacs -Q --batch -L "$ROOT" \
+COMPILE_OUT=$(emacs -Q --batch -L "$CORE_DIR" -L "$ROOT" \
   --eval '(setq byte-compile-error-on-warn nil)' \
   -f batch-byte-compile "${FILES[@]}" 2>&1) || {
     echo "$COMPILE_OUT"
@@ -30,7 +39,7 @@ if echo "$COMPILE_OUT" | grep -q "reference to free variable"; then
 fi
 
 echo "==> 2. Clean load check (must be silent)"
-LOAD_OUT=$(emacs -Q --batch -L "$ROOT" -l agy-emash.el 2>&1)
+LOAD_OUT=$(emacs -Q --batch -L "$CORE_DIR" -L "$ROOT" -l agy-emash.el 2>&1)
 if [ -n "$LOAD_OUT" ]; then
   echo "FAIL: clean load printed output:"
   echo "$LOAD_OUT"
@@ -38,7 +47,7 @@ if [ -n "$LOAD_OUT" ]; then
 fi
 
 echo "==> 3. Run offline ERT unit tests"
-emacs -Q --batch -L "$ROOT" -L "$ROOT/test" \
+emacs -Q --batch -L "$CORE_DIR" -L "$ROOT" -L "$ROOT/test" \
   -l test/agy-emash-test.el \
   -f ert-run-tests-batch-and-exit
 

@@ -1,33 +1,34 @@
 # agy-emash
 
-A thin, **TUI-first** Emacs client for [Antigravity CLI](https://antigravity.google) (`agy`) over the official **Agent Client Protocol** (`agy acp --stdio`).
+A thin, **TUI-first** Emacs client for [Antigravity CLI](https://antigravity.google) (`agy`) over the **Agent Client Protocol** (`agy acp --stdio`), built on [`emash-core`](https://github.com/pandaye/emash-core).
 
-Requires **Emacs 28.1+** with **zero third-party Emacs package dependencies**.
+Requires **Emacs 28.1+** and **`emash-core`**.
 
 ## Design Goals
 
-- **Terminal Emacs (`emacs -nw`) first**: no SVG, image, posframe, or Nerd Font PUA dependencies; clean Unicode/ASCII fallbacks (`│`, `●`, `✶`, `▸`/`▾`), native `completing-read`, and standard `completion-at-point`.
-- **Thin client**: talks exclusively to the unmodified local `agy` binary via `agy acp --stdio`. All authentication, session persistence, and agent execution stay inside `agy`.
-- **Keyboard-centric UX** (inspired by `dsh-emacs`):
-  - Input-scoped Undo (transcript writes never pollute `buffer-undo-list`)
-  - Typing from the read-only transcript automatically jumps to the `❯ ` composer
-  - Viewport following that never yanks you down while reading older history
-  - Collapsible thinking & tool call cards (`RET`/`TAB`) with `M-,` xref return navigation
+- **Terminal Emacs (`emacs -nw`) first**: no SVG, image, posframe, or Nerd Font PUA dependencies; shared UI, Markdown, collapsible cards, composer, and session views live in `emash-core`.
+- **Thin ACP client**: talks exclusively to the unmodified local `agy` binary via `agy acp --stdio`. All authentication, session persistence, and agent execution stay inside `agy`.
+- **Shared `emash-mode` UX**: derives `agy-emash-mode` from `emash-mode`, giving consistent keybindings, input-scoped Undo, smart viewport following, waterfall permission handling, and `M-,` xref navigation.
 
 ## Quick Start
 
 1. Make sure `agy` is installed and authenticated (`agy --help` / `agy acp --login`).
-2. Install with `use-package` + `:vc` (Emacs 29+):
+2. Install `emash-core` and `agy-emash` with `use-package` + `:vc` (Emacs 29+):
 
 ```elisp
+(use-package emash-core
+  :vc (:url "https://github.com/pandaye/emash-core.git" :branch "main" :rev "main"))
+
 (use-package agy-emash
   :vc (:url "https://github.com/pandaye/agy-emash.git" :branch "main" :rev "main")
-  :commands (agy-emash agy-emash-new-session agy-emash-usage))
+  :after emash-core
+  :commands (agy-emash agy-emash-new-session agy-emash-usage agy-emash-answer-permission))
 ```
 
-Or clone manually and add to `load-path`:
+Or clone both manually and add to `load-path`:
 
 ```elisp
+(add-to-list 'load-path "~/path/to/emash-core")
 (add-to-list 'load-path "~/path/to/agy-emash")
 (require 'agy-emash)
 ```
@@ -46,7 +47,7 @@ Or clone manually and add to `load-path`:
 | `g` | Refresh session list (`session/list`) |
 | `q` | Quit window |
 
-### Chat Buffer (`agy-emash-mode`)
+### Chat Buffer (`agy-emash-mode`, derived from `emash-mode`)
 
 | Key | Action |
 |---|---|
@@ -71,19 +72,12 @@ Or clone manually and add to `load-path`:
 ```text
 agy-emash/
 ├── agy-emash-acp.el       # JSON-RPC 2.0 stdio transport (`agy acp --stdio`)
-├── agy-emash-ui.el        # TUI faces, atomic collapsible fragments, xref navigation
-├── agy-emash-markdown.el  # Terminal-safe Markdown highlighter & clickable links
-├── agy-emash-render.el    # ACP `session/update` renderer & mode-line status
-├── agy-emash-input.el     # `❯ ` composer, history, CAPF (`/` & `@`), permission prompts
-├── agy-emash-session.el   # Session list buffer grouped by workspace
-├── agy-emash.el           # Entrypoint, `agy-emash-mode`, and interactive commands
-├── test/agy-emash-test.el # 100% offline ERT unit tests (mocked ACP)
+├── agy-emash.el           # Entrypoint, `agy-emash-mode' (`emash-mode'), ACP mapping & quota view
+├── test/agy-emash-test.el # Offline ERT unit tests against `emash-core' (mocked ACP)
 └── scripts/verify.sh      # Byte-compile, clean-load, and ERT test gate
 ```
 
 ## Verification (Offline)
-
-All unit tests run completely offline using mocked ACP connections and recorded protocol shapes (no `agy` subprocess or network calls):
 
 ```sh
 bash scripts/verify.sh

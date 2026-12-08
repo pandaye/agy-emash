@@ -1,43 +1,35 @@
 ;;; agy-emash-acp.el --- ACP JSON-RPC stdio client for agy-emash -*- lexical-binding: t; -*-
 
 ;; Author: agy-emash contributors
-;; Version: 0.1.0
-;; Package-Requires: ((emacs "28.1"))
+;; Version: 0.2.0
+;; Package-Requires: ((emacs "28.1") (emash-core "0.1.0"))
 ;; Keywords: tools, ai, acp
 
 ;;; Commentary:
 ;; Thin JSON-RPC 2.0 client over stdio for `agy acp --stdio'.
-;; Owns subprocess lifecycle, line-framed JSON decoding, request/response
-;; correlation, `session/update' routing, and server-initiated
-;; `session/request_permission' dispatch.
-;;
-;; All credentials and session storage stay inside the unmodified `agy'
-;; binary; this module never reads token files or proxies model APIs.
+;; Owns subprocess lifecycle, NDJSON framing, request/response correlation,
+;; `session/update' routing, and `session/request_permission' dispatch.
 
 ;;; Code:
 
 (require 'cl-lib)
 (require 'subr-x)
-
-(defgroup agy-emash nil
-  "TUI-friendly Emacs client for Antigravity CLI (`agy') via ACP."
-  :group 'tools
-  :prefix "agy-emash-")
+(require 'emash-core)
 
 (defcustom agy-emash-executable "agy"
   "Path or command name of the Antigravity CLI binary."
   :type 'string
-  :group 'agy-emash)
+  :group 'emash)
 
 (defcustom agy-emash-acp-args '("acp" "--stdio")
   "Arguments passed to `agy-emash-executable' when starting ACP."
   :type '(repeat string)
-  :group 'agy-emash)
+  :group 'emash)
 
 (defcustom agy-emash-extra-args nil
   "Extra flags appended to `agy-emash-acp-args', e.g. (\"--sandbox\")."
   :type '(repeat string)
-  :group 'agy-emash)
+  :group 'emash)
 
 (cl-defstruct (agy-emash-acp-conn (:constructor agy-emash-acp--make-conn))
   "Live or mocked connection to an `agy acp --stdio' server."
@@ -58,12 +50,6 @@
 
 (defvar agy-emash-acp--default-conn nil
   "Shared default ACP connection for interactive Emacs sessions.")
-
-(defun agy-emash-acp--hash-get (obj key &optional default)
-  "Fetch string KEY from hash-table OBJ, or return DEFAULT."
-  (if (hash-table-p obj)
-      (gethash key obj default)
-    default))
 
 (defun agy-emash-acp-live-p (conn)
   "Return non-nil when CONN is open and able to accept requests."
@@ -110,8 +96,7 @@ CALLBACK is called as (CALLBACK OK RESULT-OR-ERROR)."
             (params . ,(or params (make-hash-table :test 'equal)))))))
 
 (defun agy-emash-acp-respond (conn id result &optional error-obj)
-  "Reply to a server-initiated request ID on CONN.
-ID is preserved as received (string or integer)."
+  "Reply to a server-initiated request ID on CONN."
   (when (agy-emash-acp-live-p conn)
     (agy-emash-acp--send-raw
      conn (if error-obj
@@ -119,8 +104,7 @@ ID is preserved as received (string or integer)."
             `((jsonrpc . "2.0") (id . ,id) (result . ,result))))))
 
 (defun agy-emash-acp-register-session (conn session-id handler)
-  "Route `session/update' notifications for SESSION-ID on CONN to HANDLER.
-HANDLER is called with the decoded `update' hash-table."
+  "Route `session/update' notifications for SESSION-ID on CONN to HANDLER."
   (when (and (agy-emash-acp-conn-p conn) session-id)
     (if handler
         (puthash session-id handler (agy-emash-acp-conn-session-handlers conn))
@@ -130,9 +114,7 @@ HANDLER is called with the decoded `update' hash-table."
   "Fail all pending requests and init waiters on CONN with REASON."
   (let ((pending (agy-emash-acp-conn-pending conn))
         (waiters (agy-emash-acp-conn-init-waiters conn))
-        (err (let ((ht (make-hash-table :test 'equal)))
-               (puthash "message" reason ht)
-               ht)))
+        (err (emash-ht "message" reason)))
     (setf (agy-emash-acp-conn-init-waiters conn) nil
           (agy-emash-acp-conn-initializing conn) nil)
     (let ((cbs nil))
@@ -155,11 +137,10 @@ HANDLER is called with the decoded `update' hash-table."
         (err (gethash "error" msg))
         (params (gethash "params" msg)))
     (cond
-     ;; Server notification
      ((and method (null id))
       (when (equal method "session/update")
-        (let* ((sid (agy-emash-acp--hash-get params "sessionId"))
-               (upd (agy-emash-acp--hash-get params "update"))
+        (let* ((sid (emash-hash-get params "sessionId"))
+               (upd (emash-hash-get params "update"))
                (handler (and sid
                              (gethash sid (agy-emash-acp-conn-session-handlers conn)))))
           (when (functionp handler)
@@ -168,7 +149,6 @@ HANDLER is called with the decoded `update' hash-table."
               (error
                (message "agy-emash: session handler error: %s"
                         (error-message-string handler-err))))))))
-     ;; Server -> Client request
      ((and method id)
       (if (equal method "session/request_permission")
           (let ((handler (agy-emash-acp-conn-permission-handler conn)))
@@ -184,7 +164,6 @@ HANDLER is called with the decoded `update' hash-table."
          conn id nil
          `((code . -32601)
            (message . ,(format "Method %s not implemented" method))))))
-     ;; Response to our request
      (id
       (let* ((pending (agy-emash-acp-conn-pending conn))
              (cb (or (gethash id pending)
@@ -290,7 +269,7 @@ HANDLER is called with the decoded `update' hash-table."
     (agy-emash-acp-request
      conn "initialize"
      `((protocolVersion . 1)
-       (clientInfo . ((name . "agy-emash") (version . "0.1.0")))
+       (clientInfo . ((name . "agy-emash") (version . "0.2.0")))
        (clientCapabilities . ((fs . ((readTextFile . :false)
                                      (writeTextFile . :false))))))
      (lambda (ok res)
@@ -301,17 +280,16 @@ HANDLER is called with the decoded `update' hash-table."
              (progn
                (setf (agy-emash-acp-conn-initialized conn) t
                      (agy-emash-acp-conn-capabilities conn)
-                     (agy-emash-acp--hash-get res "agentCapabilities")
+                     (emash-hash-get res "agentCapabilities")
                      (agy-emash-acp-conn-agent-info conn)
-                     (agy-emash-acp--hash-get res "agentInfo"))
+                     (emash-hash-get res "agentInfo"))
                (dolist (cb waiters)
                  (funcall cb t conn)))
            (dolist (cb waiters)
              (funcall cb nil res)))))))))
 
 (defun agy-emash-acp-ensure (callback &optional permission-handler)
-  "Ensure the shared ACP connection is started and initialized.
-CALLBACK is called as (CALLBACK OK CONN-OR-ERROR)."
+  "Ensure the shared ACP connection is started and initialized."
   (unless (agy-emash-acp-live-p agy-emash-acp--default-conn)
     (setq agy-emash-acp--default-conn
           (agy-emash-acp-start permission-handler)))
