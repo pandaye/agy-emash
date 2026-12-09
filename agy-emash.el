@@ -527,8 +527,6 @@
     (setq default-directory (file-name-as-directory (expand-file-name cwd))
           agy-emash--conn conn
           agy-emash--session-id session-id
-          emash-chat--backend "agy"
-          emash-chat--session-id session-id
           emash-transcript--title title)
     (puthash session-id buf agy-emash--chat-buffers)
     (agy-emash-acp-register-session
@@ -688,8 +686,8 @@
 
 ;;; Session list (`*agy-emash-sessions*')
 
-(defun agy-emash--normalize-sessions (sessions)
-  "Convert ACP SESSIONS sequence into normalized `emash-session' plists."
+(defun agy-emash-session-render (sessions)
+  "Render ACP SESSIONS sequence into the current session list buffer."
   (let ((items nil))
     (when (sequencep sessions)
       (seq-doseq (s sessions)
@@ -699,14 +697,10 @@
                     :updated (emash-hash-get s "updatedAt")
                     :running nil)
               items)))
-    (nreverse items)))
-
-(defun agy-emash-session-render (sessions)
-  "Render ACP SESSIONS sequence into the current session list buffer."
-  (emash-session-render
-   (agy-emash--normalize-sessions sessions)
-   :heading "agy-emash Sessions"
-   :help "   [RET: open  c: new  u: usage  g: refresh  q: quit]\n"))
+    (emash-session-render
+     (nreverse items)
+     :heading "agy-emash Sessions"
+     :help "   [RET: open  c: new  u: usage  g: refresh  q: quit]\n")))
 
 (defun agy-emash-session-refresh ()
   "Fetch the latest session list from ACP and repaint `*agy-emash-sessions*'."
@@ -984,36 +978,6 @@
                (agy-emash-acp-live-p agy-emash--conn))
       (agy-emash-reload-session))
     (message "Reloaded agy-emash from %s" dir)))
-
-;;; `emash-ibuffer' backend registration
-
-(defun agy-emash--ibuffer-list (cwd callback)
-  "Fetch normalized ACP sessions around CWD and pass to CALLBACK."
-  (agy-emash-acp-ensure
-   (lambda (ok conn-or-err)
-     (if (not ok)
-         (funcall callback nil (agy-emash-acp-error-message conn-or-err))
-       (agy-emash-acp-session-list
-        conn-or-err cwd
-        (lambda (list-ok res)
-          (if list-ok
-              (funcall callback t
-                       (agy-emash--normalize-sessions
-                        (emash-hash-get res "sessions")))
-            (funcall callback nil (agy-emash-acp-error-message res)))))))
-   #'agy-emash-input-handle-permission))
-
-(emash-ibuffer-register-backend
- "agy"
- :label "agy"
- :mode 'agy-emash-mode
- :list-fn #'agy-emash--ibuffer-list
- :open-fn #'agy-emash-open-session
- :new-fn #'agy-emash-new-session
- :model-fn (lambda (buf)
-             (with-current-buffer buf
-               (or (agy-emash--config-current "model" t)
-                   agy-emash--model-fallback))))
 
 (provide 'agy-emash)
 ;;; agy-emash.el ends here
