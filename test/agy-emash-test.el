@@ -378,5 +378,30 @@
       (should (string-match-p "Session One" txt))
       (should (string-match-p "Session Two" txt)))))
 
+(ert-deftest agy-emash-test-ibuffer-registration-and-normalization ()
+  "Verify `agy' registers in `emash-ibuffer' and normalizes ACP sessions."
+  (let ((spec (cdr (assoc "agy" emash-ibuffer-backends))))
+    (should spec)
+    (should (eq (plist-get spec :mode) 'agy-emash-mode))
+    (let ((items (agy-emash--normalize-sessions
+                  (vector (agy-emash-test--ht
+                           "sessionId" "acp-1"
+                           "cwd" "/tmp/proj-a"
+                           "title" "ACP Task"
+                           "updatedAt" "2026-12-09T01:00:00Z")))))
+      (should (= (length items) 1))
+      (should (equal (plist-get (car items) :id) "acp-1"))
+      (should (equal (plist-get (car items) :title) "ACP Task")))
+    (let ((conn (agy-emash-acp--make-conn
+                 :session-handlers (make-hash-table :test 'equal)
+                 :pending (make-hash-table :test 'equal)
+                 :initialized t)))
+      (with-temp-buffer
+        (agy-emash-mode)
+        (agy-emash--bind-session (current-buffer) conn "acp-1" "/tmp/proj-a" "ACP Task")
+        (should (equal emash-chat--backend "agy"))
+        (should (equal emash-chat--session-id "acp-1"))
+        (remhash "acp-1" agy-emash--chat-buffers)))))
+
 (provide 'agy-emash-test)
 ;;; agy-emash-test.el ends here
